@@ -183,14 +183,15 @@ test('inserting on a manual curve splits its geometry, including the closing seg
     }
 })
 
-test('handle placement follows grid snapping and document bounds', () => {
+test('handle placement snaps in signed space and clamps to the coordinate limits', () => {
     const model = blueprint()
     model.settings.snap = true
     const id = model.segments[0].id
-    const snapped = moveTrackHandle(model, id, 'start', { x: 139, y: 141 })
-    assert.deepEqual(trackSegments(snapped)[0].c, { x: 120, y: 160 })
-    const bounded = moveTrackHandle(model, id, 'end', { x: -20, y: 900 })
-    assert.deepEqual(trackSegments(bounded)[0].d, { x: 0, y: 800 })
+    const snapped = moveTrackHandle(model, id, 'start', { x: -139, y: 901 })
+    assert.deepEqual(trackSegments(snapped)[0].c, { x: -120, y: 920 })
+    const bounded = moveTrackHandle(model, id, 'end', { x: -200000, y: 200000 })
+    assert.deepEqual(trackSegments(bounded)[0].d, { x: -100000, y: 100000 })
+    assert.deepEqual(validateBlueprint(bounded), bounded)
 })
 
 test('style assignments and reset are isolated, undoable and leave geometry unchanged', () => {

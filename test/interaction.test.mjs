@@ -63,15 +63,27 @@ for (const [delta, dx, dy] of [[{ x: 26, y: -26 }, 40, -40], [{ x: 19, y: 19 }, 
         translation(value, new Set(['a', 'b']), delta, dx, dy)
     })
 }
-for (const [x, y, dx, dy] of [[-1000, -1000, -23, -77], [1000, 1000, 213, 87], [-1000, 1000, -23, 87], [1000, -1000, 213, -77]]) {
-    test(`group boundary clamp is common and rigid for ${x},${y}`, () => {
-        translation(model(), new Set(['a', 'b']), { x, y }, dx, dy)
-    })
-}
-test('common boundary clamp follows snapping even when boundary is off grid', () => {
+test('group translation crosses the origin and nominal viewport edges without resizing the document', () => {
     const value = model()
     value.settings.snap = true
-    translation(value, new Set(['a', 'b']), { x: -1000, y: 1000 }, -23, 87)
+    const signed = translation(value, new Set(['a', 'b']), { x: -100, y: 200 }, -80, 200)
+    translation(signed, new Set(['a', 'b']), { x: -40, y: -440 }, -40, -440)
+})
+for (const [x, y, dx, dy] of [
+    [-200000, -200000, -100023, -100077], [200000, 200000, 99913, 99887],
+    [-200000, 200000, -100023, 99887], [200000, -200000, 99913, -100077],
+]) {
+    test(`signed coordinate limit clamps the common snapped delta for ${x},${y}`, () => {
+        const value = model()
+        value.settings.snap = true
+        translation(value, new Set(['a', 'b']), { x, y }, dx, dy)
+    })
+}
+test('translation to a signed limit does not exceed it through floating-point roundoff', () => {
+    const value = model()
+    value.points[0].x = -54321.01863857375
+    const moved = moveTrackSelection(value, new Set(['a']), { x: 200000, y: 0 })
+    assert.equal(moved.points[0].x, 100000)
 })
 test('movement retains metadata and deeply isolates all original model state', () => {
     const value = model()

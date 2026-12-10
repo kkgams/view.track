@@ -1,5 +1,5 @@
 import { trackSegments } from "./geometry.mjs"
-import { placePoint, syncTrackSegments, trackRoads, validateBlueprint } from "./model.mjs"
+import { TRACK_COORDINATE_LIMIT, placePoint, snapTrackCoordinate, syncTrackSegments, trackRoads, validateBlueprint } from "./model.mjs"
 
 // Selection and camera state are session-only; neither changes the SVG document schema.
 export function pointsInBox(points, start, end, base = []) {
@@ -19,18 +19,19 @@ export function moveTrackSelection(model, ids, delta) {
     const next = structuredClone(model)
     const selected = model.points.filter((point) => ids.has(point.id))
     if (!selected.length) return next
-    const step = model.settings.gridSize
-    const snap = (value) => (model.settings.snap ? Math.round(value / step) * step : value)
-    // Clamp one common translation, never individual points: relative distances stay intact.
-    const clamp = (value, low, high) => (low <= high ? Math.max(low, Math.min(high, value)) : value)
-    const xs = selected.map((point) => point.x),
-        ys = selected.map((point) => point.y)
-    const dx = clamp(snap(delta.x), -Math.min(...xs), model.viewport.width - Math.max(...xs))
-    const dy = clamp(snap(delta.y), -Math.min(...ys), model.viewport.height - Math.max(...ys))
+    const limit = TRACK_COORDINATE_LIMIT
+    const clamp = (value, low, high) => Math.max(low, Math.min(high, value))
+    // Clamp one common translation so relative distances stay intact.
+    const translation = (axis) => {
+        const values = selected.map((point) => point[axis])
+        return clamp(snapTrackCoordinate(model, delta[axis]), -limit - Math.min(...values), limit - Math.max(...values))
+    }
+    const dx = translation("x"), dy = translation("y")
     for (const point of next.points)
         if (ids.has(point.id)) {
-            point.x += dx
-            point.y += dy
+            // Correct floating-point roundoff when the translation lands at a coordinate limit.
+            point.x = clamp(point.x + dx, -limit, limit)
+            point.y = clamp(point.y + dy, -limit, limit)
         }
     return next
 }

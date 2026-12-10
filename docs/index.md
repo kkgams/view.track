@@ -76,7 +76,7 @@ Run `make open` on macOS Apple Silicon to open the local Project.
 | Reset curve handles | Restore the selected segment’s automatic curve |
 | Show grid / Snap to grid / Grid size | Configure the grid independently of curve generation |
 | Undo / Redo | Restore edits, settings and opened documents; keeps the latest 100 edits |
-| Preview | Hide the grid and points, and disable shape editing |
+| Preview | Hide the grid, origin marker and points, and disable shape editing |
 | Save / Save as | Write an editable SVG through GAMS filesystem APIs |
 | Open SVG | Reopen an SVG saved by this editor using the GAMS file chooser |
 | Download SVG | Browser download of the same editable SVG, without changing the current save path |
@@ -142,13 +142,13 @@ navigation but not point editing.
 
 Group movement applies one shared translation so point spacing is preserved.
 Snapping rounds that translation to grid increments, rather than snapping each
-point separately. Movement is clamped as a group to the document edges when the
-selection fits inside the document; oversized imported selections retain their
-relative geometry. Point handles keep a constant on-screen size while zooming.
+point separately. Movement is clamped as a group at the signed coordinate limits
+(−100,000 to 100,000 on each axis). Point handles keep a constant on-screen size while zooming.
 
-The drawing area defaults to 1200 × 800 units. Grid sizes range from 5 to 200.
-Snapping rounds new and inserted points, curve handles, and selection movement;
-toggling it does not move existing geometry. Coincident points are permitted.
+The initial frame is 1200 × 800 units. Pan beyond it to draw in either direction
+from the cross marking (0, 0). The grid is anchored at that origin; grid sizes
+range from 5 to 200. Snapping rounds new and inserted points, curve handles, and
+selection movement; toggling it does not move existing geometry. Coincident points are permitted.
 With fewer than three points in a road, a closed road is displayed as an open segment.
 
 ## Edit a segment
@@ -211,7 +211,7 @@ recalculate the taper; inserting a point retains the style on both split segment
 A selected curved segment shows two draggable handles. The inspector also
 provides their absolute X/Y coordinates for keyboard editing. Handle edits affect
 only the selected segment; they do not force neighboring curves to align.
-Movement follows grid snapping and stays within the document. A complete handle
+Movement follows grid snapping and the same signed limits as points. A complete handle
 drag is one undo step; Escape cancels it. Changing inspector coordinates is
 also undoable.
 
@@ -235,7 +235,9 @@ edits are undoable. Preview and
 saved SVGs never include segment highlights or handles.
 
 SVG files have a white background and the selected road appearance, without
-editing overlays. Use them directly in browsers, webpages and wikis. Ordinary SVG drawings without
+editing overlays. The SVG frame expands if road paint extends beyond the initial
+frame; this does not change any authored coordinates or depend on editor zoom or pan.
+Use them directly in browsers, webpages and wikis. Ordinary SVG drawings without
 this editor's metadata cannot be imported. Imported drawing markup is never
 mounted or executed.
 

@@ -14,7 +14,8 @@ export function runViewportTests() {
     svg.setAttribute('width', '1200')
     svg.setAttribute('height', '800')
     svg.innerHTML = `<rect data-element="viewport-background"/><rect data-element="document-boundary"/>
-${renderTrack(model)}<g data-element="points"><circle cx="200" cy="200"/><circle data-element="merge-target" cx="900" cy="200"/></g>
+${renderTrack(model)}<path data-element="origin-marker" d="M -7 0 H 7 M 0 -7 V 7" pointer-events="none"/>
+<g data-element="points"><circle cx="200" cy="200"/><circle data-element="merge-target" cx="900" cy="200"/></g>
 <rect data-element="selection-box" x="100" y="100" width="300" height="300"/>
 <g data-element="segment-overlay"><path data-element="segment-highlight"/><line/><circle/></g>`
     document.body.append(svg)
@@ -49,6 +50,7 @@ ${renderTrack(model)}<g data-element="points"><circle cx="200" cy="200"/><circle
         let scale = svg.getScreenCTM().a
         check(Math.abs(Number(point.getAttribute('r')) * scale - 9) < 1e-9, 'Handle hit size changed')
         const background = svg.querySelector('[data-element="viewport-background"]')
+        const origin = svg.querySelector('[data-element="origin-marker"]')
         // SVG viewBox coordinates are stored at browser precision, not JS double precision.
         check(Math.abs(Number(background.getAttribute('x')) - camera.x) < 0.001 && Math.abs(Number(background.getAttribute('width')) - camera.width) < 0.001, 'Background did not follow camera')
         svg.setAttribute('width', '600')
@@ -86,6 +88,9 @@ ${renderTrack(model)}<g data-element="points"><circle cx="200" cy="200"/><circle
                 check(background === svg.querySelector('[data-element="viewport-background"]'), 'Pan replaced the background gesture target')
                 check(Math.abs(Number(point.getAttribute('r')) * svg.getScreenCTM().a - 9) < 1e-9, 'Aspect change distorted point handles')
                 check(Math.abs(Number(mergeTarget.getAttribute('r')) * svg.getScreenCTM().a - 14) < 1e-9, 'Aspect change distorted merge target')
+                const originTransform = origin.getCTM(), svgTransform = svg.getCTM()
+                check(svg.contains(origin) && Math.abs(originTransform.a - 1) < 1e-6, 'Origin marker remounted or changed size')
+                check(originTransform.e === svgTransform.e && originTransform.f === svgTransform.f, 'Origin marker moved off (0, 0)')
                 coverageCases++
             }
         }

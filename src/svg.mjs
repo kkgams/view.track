@@ -1,4 +1,4 @@
-import { roadSurfacePath, segmentPath, trackPath, trackRoadMesh, trackRoadWidths, trackSegments } from "./geometry.mjs"
+import { roadSurfacePath, segmentPath, trackPaintBounds, trackPath, trackRoadMesh, trackRoadWidths, trackSegments } from "./geometry.mjs"
 import { trackRoads, validateBlueprint } from "./model.mjs"
 
 export const SVG_NS = "http://www.w3.org/2000/svg"
@@ -95,6 +95,8 @@ export function updateTrackViewport(svg, camera) {
     }))
         background.setAttribute(name, value)
     boundary.setAttribute("stroke-width", 1 / scale)
+    const origin = svg.querySelector('[data-element="origin-marker"]')
+    if (origin) origin.setAttribute("transform", `scale(${1 / scale})`)
     for (const point of svg.querySelectorAll('[data-element="points"] circle:not([data-element="merge-target"])')) {
         point.setAttribute("r", 9 / scale)
         point.setAttribute("stroke-width", 3 / scale)
@@ -124,11 +126,18 @@ export function exportBlueprint(model) {
         /[\u007f-\uffff]/g,
         (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
     )
+    // Keep the nominal frame when it contains the road. Round overflow outward
+    // without translating the authored geometry or changing viewport metadata.
+    const bounds = trackPaintBounds(checked)
+    const x = bounds ? Math.min(0, Math.floor(bounds.minX)) : 0
+    const y = bounds ? Math.min(0, Math.floor(bounds.minY)) : 0
+    const width = (bounds && bounds.maxX > checked.viewport.width ? Math.ceil(bounds.maxX) : checked.viewport.width) - x
+    const height = (bounds && bounds.maxY > checked.viewport.height ? Math.ceil(bounds.maxY) : checked.viewport.height) - y
     const source = `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="${SVG_NS}" width="${checked.viewport.width}" height="${checked.viewport.height}" viewBox="0 0 ${checked.viewport.width} ${checked.viewport.height}">
+<svg xmlns="${SVG_NS}" width="${width}" height="${height}" viewBox="${x} ${y} ${width} ${height}">
 <title>${escapeXml(checked.name)}</title>
 <metadata id="gams-track-blueprint">${escapeXml(metadata)}</metadata>
-<rect width="${checked.viewport.width}" height="${checked.viewport.height}" fill="#ffffff"/>
+<rect${x || y ? ` x="${x}" y="${y}"` : ""} width="${width}" height="${height}" fill="#ffffff"/>
 ${renderTrack(checked)}
 </svg>\n`
     if (source.length > 8 * 1024 * 1024) throw new Error("Blueprint SVG exceeds the 8 MiB import limit")

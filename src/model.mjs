@@ -1,4 +1,10 @@
 export const BLUEPRINT_FORMAT = "gams.track-blueprint"
+export const TRACK_COORDINATE_LIMIT = 100000
+
+export function isTrackPositionInBounds(x, y) {
+    const inBounds = (value) => Number.isFinite(value) && Math.abs(value) <= TRACK_COORDINATE_LIMIT
+    return inBounds(x) && inBounds(y)
+}
 
 export function createRendering(mode = "road") {
     return {
@@ -90,8 +96,7 @@ export function validateBlueprint(value) {
     for (const point of value.points) {
         if (!point || typeof point.id !== "string" || !point.id || ids.has(point.id)) fail("point IDs must be unique")
         ids.add(point.id)
-        if (!["x", "y"].every((key) => Number.isFinite(point[key]) && Math.abs(point[key]) <= 100000))
-            fail("point coordinates")
+        if (!isTrackPositionInBounds(point.x, point.y)) fail("point coordinates")
     }
     if (!Array.isArray(value.annotations)) fail("annotations")
     if (!Array.isArray(value.styles) || value.styles.length > 256) fail("styles (maximum 256)")
@@ -136,7 +141,9 @@ export function validateBlueprint(value) {
                     const handle = segment.handles[key]
                     return (
                         handle &&
-                        ["x", "y"].every((axis) => Number.isFinite(handle[axis]) && Math.abs(handle[axis]) <= 200000)
+                        ["x", "y"].every(
+                            (axis) => Number.isFinite(handle[axis]) && Math.abs(handle[axis]) <= 2 * TRACK_COORDINATE_LIMIT,
+                        )
                     )
                 })
             )
@@ -198,13 +205,17 @@ export class TrackHistory {
     }
 }
 
-export function placePoint(model, x, y) {
+export function snapTrackCoordinate(model, value) {
+    if (!model.settings.snap) return value
     const step = model.settings.gridSize
-    const snap = (value) => (model.settings.snap ? Math.round(value / step) * step : value)
-    return {
-        x: Math.max(0, Math.min(model.viewport.width, snap(x))),
-        y: Math.max(0, Math.min(model.viewport.height, snap(y))),
-    }
+    const snapped = Math.round(value / step) * step
+    return snapped === 0 ? 0 : snapped
+}
+
+export function placePoint(model, x, y) {
+    const place = (value) =>
+        Math.max(-TRACK_COORDINATE_LIMIT, Math.min(TRACK_COORDINATE_LIMIT, snapTrackCoordinate(model, value)))
+    return { x: place(x), y: place(y) }
 }
 
 function roadPointPairs(points, closed) {

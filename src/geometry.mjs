@@ -1,5 +1,7 @@
 import { trackRoads } from "./model.mjs"
 
+const ROAD_MITER_MIN_DOT = 0.5
+
 export function trackSegments(model) {
     let globalIndex = 0
     return trackRoads(model).flatMap((road) => {
@@ -126,6 +128,33 @@ export function trackRoadWidths(model) {
     })
 }
 
+export function trackPaintBounds(model) {
+    const segments = trackSegments(model)
+    if (!segments.length) return null
+    const style = model.rendering
+    const profiles = style.mode === "road" ? trackRoadWidths(model) : []
+    const varying = profiles.some((profile) => profile.width !== profiles[0].width)
+    const miter = varying ? Math.sqrt(2 / (1 + ROAD_MITER_MIN_DOT)) : 1
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+    for (const { index, a, b, c, d } of segments) {
+        const profile = profiles[index]
+        const radius = profile
+            ? Math.max(
+                  (Math.max(profile.start, profile.width, profile.end) / 2 + style.edgeWidth + style.outlineWidth) * miter,
+                  style.centerlineVisible ? 0.75 : 0,
+              )
+            : 6
+        // The control hull encloses the curve and mesh center samples. Allow for
+        // path rounding, including rounded arc endpoints/radii on filled ribbons.
+        const padding = radius + (varying ? 1 : 0.001)
+        minX = Math.min(minX, Math.min(a.x, b.x, c.x, d.x) - padding)
+        minY = Math.min(minY, Math.min(a.y, b.y, c.y, d.y) - padding)
+        maxX = Math.max(maxX, Math.max(a.x, b.x, c.x, d.x) + padding)
+        maxY = Math.max(maxY, Math.max(a.y, b.y, c.y, d.y) + padding)
+    }
+    return { minX, minY, maxX, maxY }
+}
+
 // Width is measured along the centerline, not by the Bézier parameter. Both
 // halves have zero slope at their ends, including the shared segment boundary.
 export function roadWidthAt(profile, fraction) {
@@ -199,7 +228,7 @@ export function trackRoadMesh(model, profiles = trackRoadWidths(model)) {
                 points[Math.min(points.length - 1, index + 1)],
             )
             const dot = before.x * after.x + before.y * after.y
-            const round = dot < 0.5
+            const round = dot < ROAD_MITER_MIN_DOT
             const normal = round
                 ? { x: -after.y, y: after.x }
                 : { x: -(before.y + after.y) / (1 + dot), y: (before.x + after.x) / (1 + dot) }

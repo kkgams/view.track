@@ -130,6 +130,32 @@ test('Add point splits a straight segment without turning it into curves', () =>
     assert.deepEqual(model.validateBlueprint(view.history.model), view.history.model)
 })
 
+test('Add point inserts in a negative segment and extends a signed open endpoint', () => {
+    const view = editor()
+    const value = view.history.model
+    value.points.forEach(point => { point.x -= 600; point.y -= 210 })
+    value.segments[0].shape = 'straight'
+    value.settings.snap = true
+    view.tool = 'draw'
+    view.pointerDown(pointer(-290, -110))
+    const inserted = view.history.model.points[1]
+    assert.deepEqual({ ...inserted }, { id: inserted.id, x: -280, y: -120 })
+    assert.deepEqual(view.history.model.roads[0].pointIds, ['a', inserted.id, 'b', 'c'])
+    view.selected = new Set(['a'])
+    view.pointerDown(pointer(-660, -300))
+    const added = view.history.model.points[0]
+    assert.deepEqual({ ...added }, { id: added.id, x: -640, y: -280 })
+    assert.deepEqual(view.history.model.roads[0].pointIds, [added.id, 'a', inserted.id, 'b', 'c'])
+    assert.deepEqual(model.validateBlueprint(view.history.model), view.history.model)
+})
+
+test('Add point does not place points outside the schema coordinate limits', () => {
+    const view = editor()
+    view.tool = 'draw'
+    view.pointerDown(pointer(-100001, 50))
+    assert.equal(view.history.past.length, 0)
+})
+
 test('segment style inspector assigns and resets, including in preview', () => {
     const view = editor()
     view.history.model.styles.push({ id: 'asphalt', name: 'Asphalt', roadColor: '#AbCdEf', roadWidth: 24 })

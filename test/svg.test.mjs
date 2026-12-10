@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createBlueprint, syncTrackSegments } from '../src/model.mjs'
-import { trackPath } from '../src/geometry.mjs'
+import { trackPath, trackRoadMesh } from '../src/geometry.mjs'
 import { SVG_NS, escapeXml, exportBlueprint } from '../src/svg.mjs'
 
 // Serialization only; actual XML parsing belongs to browser integration tests.
@@ -20,7 +20,7 @@ test('XML escaping handles all five reserved characters and string conversion', 
 test('export emits standalone SVG with dimensions, title, metadata and generated geometry', () => {
     const value = createBlueprint()
     value.name = 'Track Ω 🏁'
-    value.points = [{ id: 'a', x: 10, y: 20 }, { id: 'b', x: 90, y: 100 }, { id: 'c', x: 150, y: 30 }]
+    value.points = [{ id: 'a', x: 50, y: 60 }, { id: 'b', x: 130, y: 140 }, { id: 'c', x: 190, y: 70 }]
     value.roads = [{ id: 'road-1', closed: true, pointIds: value.points.map(point => point.id) }]
     syncTrackSegments(value)
     const svg = exportBlueprint(value)
@@ -33,6 +33,65 @@ test('export emits standalone SVG with dimensions, title, metadata and generated
     assert.deepEqual(metadataJson(svg), value)
     assert.equal(metadataJson(svg).version, 2)
 })
+function exportFrame(model) {
+    const svg = exportBlueprint(model)
+    const frame = svg.match(/viewBox="([^"]+)"/)[1].split(' ').map(Number)
+    const [x, y, width, height] = frame
+    assert.ok(svg.includes(`width="${width}" height="${height}" viewBox=`))
+    const origin = x || y ? ` x="${x}" y="${y}"` : ''
+    assert.ok(svg.includes(`<rect${origin} width="${width}" height="${height}" fill="#ffffff"/>`))
+    assert.doesNotMatch(svg, /origin-marker|viewport-background|document-boundary/)
+    assert.deepEqual(metadataJson(svg), model)
+    return { x, y, right: x + width, bottom: y + height }
+}
+
+function openTrack(points) {
+    const model = createBlueprint()
+    model.viewport = { width: 300, height: 200 }
+    model.points = points.map(([x, y], i) => ({ id: String(i), x, y }))
+    model.roads = [{ id: 'road-1', closed: false, pointIds: model.points.map(point => point.id) }]
+    return syncTrackSegments(model)
+}
+
+test('export expands on both axes for the signed centerline without shifting or mutating metadata', () => {
+    const model = openTrack([[-40.25, -12.25], [320.25, 197.25]])
+    model.segments[0].shape = 'straight'
+    model.rendering.mode = 'centerline'
+    model.rendering.roadWidth = 200
+    model.annotations.push({ worldOrigin: [0, 0] })
+    const before = structuredClone(model)
+    assert.deepEqual(exportFrame(model), { x: -47, y: -19, right: 327, bottom: 204 })
+    assert.match(exportBlueprint(model), /d="M -40.25 -12.25 L 320.25 197.25"/)
+    assert.deepEqual(model, before)
+})
+
+test('export includes manual curve controls and the outline around a uniform assigned width', () => {
+    const model = openTrack([[50, 90], [250, 90]])
+    model.segments[0].handles = { start: { x: -100, y: -190 }, end: { x: 100, y: 250 } }
+    model.styles.push({ id: 'wide', name: 'Wide', roadColor: '#123456', roadWidth: 100 })
+    model.segments[0].styleId = 'wide'
+    Object.assign(model.rendering, { edgeWidth: 10, outlineWidth: 5 })
+    const frame = exportFrame(model)
+    assert.ok(frame.x <= -50 - 65 && frame.y <= -100 - 65)
+    assert.ok(frame.right >= 350 + 65 && frame.bottom >= 340 + 65)
+})
+
+test('export includes painted tapered edges when authored straight points are inside the frame', () => {
+    const model = openTrack([[10, 5], [150, 5], [220, 100]])
+    model.styles.push({ id: 'wide', name: 'Wide', roadColor: '#123456', roadWidth: 200 })
+    model.segments[0].styleId = 'wide'
+    model.segments.forEach(segment => { segment.shape = 'straight' })
+    Object.assign(model.rendering, { edgeWidth: 25, outlineWidth: 15 })
+    const frame = exportFrame(model)
+    assert.ok(frame.x <= 10 - 140 && frame.y <= 5 - 140) // Rounded cap and parallel edge.
+    for (const { samples } of trackRoadMesh(model)) for (const sample of samples) {
+        const radius = sample.width / 2 + 40
+        const dx = Math.abs(sample.normal.x * radius), dy = Math.abs(sample.normal.y * radius)
+        assert.ok(frame.x <= sample.x - dx && frame.y <= sample.y - dy)
+        assert.ok(frame.right >= sample.x + dx && frame.bottom >= sample.y + dy)
+    }
+})
+
 test('export preserves extensions and annotations without embedding their markup', () => {
     const value = createBlueprint()
     const attack = '</metadata><script>alert("x")</script><svg onload=\'alert(1)\'>&lt;'

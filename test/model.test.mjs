@@ -104,19 +104,20 @@ test('validation preserves JSON extension fields and annotations with deep isola
     assert.equal(value.points[0].extension.speed, 3)
     assert.equal(value.annotations[0].nested.text, '<note>')
 })
-test('snapping rounds to the nearest grid point and clamps to viewport', () => {
+test('snapping rounds to the origin-anchored grid on either side of the initial frame', () => {
     const value = createBlueprint()
     assert.deepEqual(placePoint(value, 19, 20), { x: 0, y: 40 })
     assert.deepEqual(placePoint(value, 61, 79), { x: 80, y: 80 })
-    assert.deepEqual(placePoint(value, -50, 9999), { x: 0, y: 800 })
-    value.viewport.width = 1190
-    assert.deepEqual(placePoint(value, 1199, -1), { x: 1190, y: 0 })
+    assert.deepEqual(placePoint(value, -50, 9999), { x: -40, y: 10000 })
+    value.settings.gridSize = 17
+    assert.deepEqual(placePoint(value, 1199, -1), { x: 1207, y: 0 })
+    assert.deepEqual(placePoint(value, -1000000, 1000000), { x: -100000, y: 100000 })
 })
-test('unsnapped placement preserves fractional values and still clamps', () => {
+test('unsnapped placement preserves signed fractions and clamps at the coordinate limits', () => {
     const value = createBlueprint()
     value.settings.snap = false
-    assert.deepEqual(placePoint(value, 21.25, 99.5), { x: 21.25, y: 99.5 })
-    assert.deepEqual(placePoint(value, -1, 1000), { x: 0, y: 800 })
+    assert.deepEqual(placePoint(value, -21.25, 999.5), { x: -21.25, y: 999.5 })
+    assert.deepEqual(placePoint(value, 100000.01, -100000.01), { x: 100000, y: -100000 })
 })
 test('history clones initial and committed inputs and preserves extension data across undo/redo', () => {
     const initial = createBlueprint()
