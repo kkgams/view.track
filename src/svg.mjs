@@ -79,8 +79,7 @@ export function updateTrackViewport(svg, camera) {
     if (!matrix || matrix.a <= 0) throw new Error("Track SVG has no screen transform")
     const scale = matrix.a
     const background = svg.querySelector('[data-element="viewport-background"]')
-    const boundary = svg.querySelector('[data-element="document-boundary"]')
-    if (!background || !boundary) throw new Error("Track SVG is missing its viewport surfaces")
+    if (!background) throw new Error("Track SVG is missing its viewport background")
     // preserveAspectRatio keeps road geometry undistorted but can expose space
     // beyond the viewBox. Paint the entire SVG viewport, including those margins.
     const viewport = svg.getBoundingClientRect()
@@ -94,7 +93,6 @@ export function updateTrackViewport(svg, camera) {
         height: end.y - start.y,
     }))
         background.setAttribute(name, value)
-    boundary.setAttribute("stroke-width", 1 / scale)
     const origin = svg.querySelector('[data-element="origin-marker"]')
     if (origin) origin.setAttribute("transform", `scale(${1 / scale})`)
     for (const point of svg.querySelectorAll('[data-element="points"] circle:not([data-element="merge-target"])')) {
@@ -126,13 +124,12 @@ export function exportBlueprint(model) {
         /[\u007f-\uffff]/g,
         (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
     )
-    // Keep the nominal frame when it contains the road. Round overflow outward
-    // without translating the authored geometry or changing viewport metadata.
     const bounds = trackPaintBounds(checked)
-    const x = bounds ? Math.min(0, Math.floor(bounds.minX)) : 0
-    const y = bounds ? Math.min(0, Math.floor(bounds.minY)) : 0
-    const width = (bounds && bounds.maxX > checked.viewport.width ? Math.ceil(bounds.maxX) : checked.viewport.width) - x
-    const height = (bounds && bounds.maxY > checked.viewport.height ? Math.ceil(bounds.maxY) : checked.viewport.height) - y
+    const margin = 12
+    const x = bounds ? Math.floor(bounds.minX - margin) : 0
+    const y = bounds ? Math.floor(bounds.minY - margin) : 0
+    const width = bounds ? Math.ceil(bounds.maxX + margin) - x : checked.viewport.width
+    const height = bounds ? Math.ceil(bounds.maxY + margin) - y : checked.viewport.height
     const source = `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="${SVG_NS}" width="${width}" height="${height}" viewBox="${x} ${y} ${width} ${height}">
 <title>${escapeXml(checked.name)}</title>

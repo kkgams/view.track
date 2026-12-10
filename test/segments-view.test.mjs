@@ -298,6 +298,18 @@ test('style width property edits are undoable and invalid widths leave the model
     assert.equal(view.history.model.styles[0].roadWidth, 24)
 })
 
+test('entering Preview fits the road without changing the blueprint', () => {
+    const view = editor()
+    const before = structuredClone(view.history.model)
+    view.zoomFit()
+    const fitted = view.camera
+    view.camera = { ...fitted, x: fitted.x + 1000 }
+    view.togglePreview()
+    assert.equal(view.preview, true)
+    assert.deepEqual(view.camera, fitted)
+    assert.deepEqual(view.history.model, before)
+})
+
 test('Fit track includes the widest assigned style with shoulders and outline', () => {
     const view = editor()
     view.history.model.styles = [{ id: 'wide', name: 'Wide road', roadColor: '#123456', roadWidth: 200 }]

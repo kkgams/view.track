@@ -234,9 +234,9 @@ neighbors. Closing a road creates a new automatic closing segment. These topolog
 edits are undoable. Preview and
 saved SVGs never include segment highlights or handles.
 
-SVG files have a white background and the selected road appearance, without
-editing overlays. The SVG frame expands if road paint extends beyond the initial
-frame; this does not change any authored coordinates or depend on editor zoom or pan.
+Preview fits the road and hides the origin and other editing overlays.
+Saved SVGs use a white background and frame the painted road with a small margin.
+This does not change any authored coordinates or depend on editor zoom or pan.
 Use them directly in browsers, webpages and wikis. Ordinary SVG drawings without
 this editor's metadata cannot be imported. Imported drawing markup is never
 mounted or executed.

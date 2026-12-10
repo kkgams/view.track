@@ -268,9 +268,7 @@ export class ViewTrack extends HTMLElement {
                             return
                         }
                         if (action === "preview") {
-                            this.cancelDrag()
-                            this.preview = !this.preview
-                            this.render()
+                            this.togglePreview()
                             return
                         }
                         void this.perform(() => this[action]())
@@ -635,9 +633,11 @@ export class ViewTrack extends HTMLElement {
 ${!this.preview && model.settings.grid ? `<defs><pattern id="${gridId}" patternUnits="userSpaceOnUse" x="${-half}" y="${-half}" width="${step}" height="${step}">
 <path d="M ${half} 0 V ${step} M 0 ${half} H ${step}" stroke="#344457" fill="none"/>
 </pattern></defs><rect x="${-limit}" y="${-limit}" width="${2 * limit}" height="${2 * limit}" fill="url(#${gridId})" pointer-events="none"/>` : ""}
-<rect data-element="document-boundary" width="${model.viewport.width}" height="${model.viewport.height}" fill="none" stroke="${this.preview ? "none" : "#344457"}" stroke-width="${1 / scale}" pointer-events="none"/>
 ${renderTrack(model, this.centerlineId, this.preview ? "#263b50" : "#91e5ff")}
-${this.preview ? "" : '<path data-element="origin-marker" d="M -7 0 H 7 M 0 -7 V 7" stroke="#a4b8ce" opacity="0.6" pointer-events="none" aria-hidden="true"/>'}
+${this.preview ? "" : `<g data-element="origin-marker" pointer-events="none" aria-hidden="true">
+<path d="M -7 0 H 7 M 0 -7 V 7" stroke="#c5d5e5" stroke-width="1.5"/>
+<text x="10" y="-8" font-size="11" fill="#c5d5e5" stroke="#121c28" stroke-width="2" paint-order="stroke">(0, 0)</text>
+</g>`}
 <g data-element="points"></g>`
         if (!this.preview) {
             this.renderSegmentOverlay(model, scale)
@@ -778,6 +778,12 @@ ${this.preview ? "" : '<path data-element="origin-marker" d="M -7 0 H 7 M 0 -7 V
         this.tool = tool
         this.render()
         return true
+    }
+
+    togglePreview() {
+        this.preview = !this.preview
+        if (this.preview) this.zoomFit()
+        else this.render()
     }
 
     resetCamera() {

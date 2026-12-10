@@ -25,7 +25,7 @@ test('export emits standalone SVG with dimensions, title, metadata and generated
     syncTrackSegments(value)
     const svg = exportBlueprint(value)
     assert.ok(svg.startsWith('<?xml version="1.0" encoding="UTF-8"?>\n'))
-    assert.ok(svg.includes(`<svg xmlns="${SVG_NS}" width="1200" height="800" viewBox="0 0 1200 800">`))
+    assert.ok(svg.includes(`<svg xmlns="${SVG_NS}" width=`))
     assert.ok(svg.includes('<title>Track Ω 🏁</title>'))
     assert.ok(svg.includes(`<path d="${trackPath(value)}"`))
     assert.equal((svg.match(/<metadata /g) || []).length, 1)
@@ -53,14 +53,24 @@ function openTrack(points) {
     return syncTrackSegments(model)
 }
 
-test('export expands on both axes for the signed centerline without shifting or mutating metadata', () => {
+test('export centers a signed route instead of including the unused positive canvas', () => {
+    const model = openTrack([[-150, -100], [50, 100]])
+    model.segments[0].shape = 'straight'
+    const { x, y, right, bottom } = exportFrame(model)
+    assert.equal((x + right) / 2, -50)
+    assert.equal((y + bottom) / 2, 0)
+    assert.ok(x < -166 && right > 66 && y < -116 && bottom > 116)
+    assert.ok(right < 100 && bottom < 150)
+})
+
+test('export frames the signed centerline without shifting or mutating metadata', () => {
     const model = openTrack([[-40.25, -12.25], [320.25, 197.25]])
     model.segments[0].shape = 'straight'
     model.rendering.mode = 'centerline'
     model.rendering.roadWidth = 200
     model.annotations.push({ worldOrigin: [0, 0] })
     const before = structuredClone(model)
-    assert.deepEqual(exportFrame(model), { x: -47, y: -19, right: 327, bottom: 204 })
+    assert.deepEqual(exportFrame(model), { x: -59, y: -31, right: 339, bottom: 216 })
     assert.match(exportBlueprint(model), /d="M -40.25 -12.25 L 320.25 197.25"/)
     assert.deepEqual(model, before)
 })

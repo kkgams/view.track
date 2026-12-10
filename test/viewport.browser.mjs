@@ -13,8 +13,8 @@ export function runViewportTests() {
     const svg = document.createElementNS(SVG_NS, 'svg')
     svg.setAttribute('width', '1200')
     svg.setAttribute('height', '800')
-    svg.innerHTML = `<rect data-element="viewport-background"/><rect data-element="document-boundary"/>
-${renderTrack(model)}<path data-element="origin-marker" d="M -7 0 H 7 M 0 -7 V 7" pointer-events="none"/>
+    svg.innerHTML = `<rect data-element="viewport-background"/>
+${renderTrack(model)}<g data-element="origin-marker" pointer-events="none"><path d="M -7 0 H 7 M 0 -7 V 7"/><text x="10" y="-8">(0, 0)</text></g>
 <g data-element="points"><circle cx="200" cy="200"/><circle data-element="merge-target" cx="900" cy="200"/></g>
 <rect data-element="selection-box" x="100" y="100" width="300" height="300"/>
 <g data-element="segment-overlay"><path data-element="segment-highlight"/><line/><circle/></g>`
