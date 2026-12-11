@@ -264,8 +264,10 @@ export function exportBlueprint(model, theme) {
 <title>${escapeXml(checked.name)}</title>
 <metadata id="gams-track-blueprint">${escapeXml(metadata)}</metadata>
 <rect${x || y ? ` x="${x}" y="${y}"` : ""} width="${width}" height="${height}" fill="#ffffff"/>
+<g id="track-artwork">
 ${renderTrack(checked, undefined, undefined, theme)}
 ${renderFinishLine(checked, theme)}
+</g>
 </svg>\n`
     if (source.length > 8 * 1024 * 1024) throw new Error("Blueprint SVG exceeds the 8 MiB import limit")
     return source

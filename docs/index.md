@@ -264,8 +264,9 @@ The whole catalog or an entry can also come from JSON via `$ref`.
 
 Only static groups and shapes are supported; scripts, stylesheets, and remote
 references aren't allowed. Put paint attributes on the shapes or a child group,
-not on the SVG wrapper. Export embeds the theme artwork with the generated path,
-so the SVG stands alone.
+not on the SVG wrapper. Export embeds the theme artwork and generated path in
+`<g id="track-artwork">` so the SVG stands alone. Asset tools can rasterize that
+group without the document background or editor controls.
 
 | Setting | Meaning |
 | --- | --- |

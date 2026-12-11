@@ -47,6 +47,7 @@ test('selected theme artwork shares the route and finish in preview and standalo
     assert.match(renderTrack(model, 'track-local', undefined, theme), /id="track-local".*href="#track-local"/)
     const svg = exportBlueprint(model, theme)
     assert.match(svg, /&quot;themeId&quot;:&quot;solara&quot;/)
+    assert.match(svg, /<rect[^>]*fill="#ffffff"\/>\s*<g id="track-artwork">/)
     assert.match(svg, /id="track-centerline".*href="#track-centerline"/)
     assert.match(svg, /translate\(-40 120\) rotate\(0\) scale\(24\).*<circle r="0.25"\/>/)
     assert.equal(model.rendering.roadWidth, 24)
