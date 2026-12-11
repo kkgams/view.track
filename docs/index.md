@@ -174,7 +174,7 @@ or enter undo history. The properties block is disabled when no styles exist.
 Choose that style in **Segment → Road style**. Editing a style updates every segment using it;
 renaming it keeps its assignments intact because references use stable IDs.
 
-**Track default** uses **Road appearance → Road color / Road width**. New style
+**Track default** uses the blueprint's base road color and width. New style
 definitions copy the current track-wide color and width, then keep their own
 values. New connections use Track default; styles are assigned explicitly. The **Used** column counts assigned
 segments. Delete is disabled while a style is in use: change its segments to
@@ -241,12 +241,31 @@ Use them directly in browsers, webpages and wikis. Ordinary SVG drawings without
 this editor's metadata cannot be imported. Imported drawing markup is never
 mounted or executed.
 
-## Road appearance
+## Theme
 
-Choose **Styled road** or **Centerline only** under Road appearance. The choice
-applies to the editor, clean preview and saved SVG. Blueprints use a styled road by default.
-Appearance edits are undoable and never move control points. You can adjust
-appearance while clean preview is enabled.
+The **Theme** dropdown shows project themes from
+`ui.views["view-track"].config.themes`. Each catalog key is a stable ID;
+`name` is what the dropdown displays. The blueprint stores the selected
+`themeId`, not the theme definition. Switching themes is undoable and doesn't
+change the route or its width. Older blueprints without an ID open with the
+first catalog entry. If `themes` is omitted, the view offers one built-in Default.
+An empty catalog or unknown saved theme ID is an error.
+
+Edit the catalog and its SVG files outside the track editor. A theme requires
+`elements.track` and `elements.finish`, each a full SVG with the SVG namespace.
+Supply inline SVG, or use GAMS `$file` for the path to SVG content.
+The whole catalog or an entry can also come from JSON via `$ref`.
+
+- **Track:** Layer `<use href="#track-centerline">` elements over the generated
+  route. Stroke widths are in blueprint units.
+- **Finish:** Draw at local `(0, 0)`, pointing toward +X. The editor rotates the
+  drawing into the route direction and scales it by road width, so a line from
+  Y = −0.5 to +0.5 spans the road.
+
+Only static groups and shapes are supported; scripts, stylesheets, and remote
+references aren't allowed. Put paint attributes on the shapes or a child group,
+not on the SVG wrapper. Export embeds the theme artwork with the generated path,
+so the SVG stands alone.
 
 | Setting | Meaning |
 | --- | --- |
@@ -289,6 +308,7 @@ Older editors that support only version 1 cannot reopen the new files.
 | `points` | `{id, x, y}` records shared by ID lookup; each point belongs to exactly one road |
 | `segments` | Ordered `{id, from, to, shape, handles, styleId}` records matching route connections |
 | `styles` | Shared `{id, name, roadColor, roadWidth}` definitions with unique IDs and names |
+| `finishPointId` | One point ID (null on an empty track). Select a point and use **Set selected point as finish line**. The first point is the initial finish; deleting the finish moves it along the road. |
 | `annotations` | Reserved array for later design stages; empty in newly created V1 blueprints |
 | `rendering` | `mode`, `roadWidth`, `roadColor`, `edgeWidth`, `edgeColor`, `outlineWidth`, `outlineColor`, `centerlineVisible`, `centerlineColor`, `centerlineDash` |
 

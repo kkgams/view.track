@@ -5,15 +5,24 @@ import vm from 'node:vm'
 import * as model from '../src/model.mjs'
 import * as geometry from '../src/geometry.mjs'
 import * as interaction from '../src/interaction.mjs'
+import { renderFinishLine } from '../src/svg.mjs'
 
 // Unit-test controller transitions without mounting a DOM or substituting Host APIs.
 // Rendering and coordinate transforms are separate browser concerns.
 let ViewTrack
+class ToolbarElement extends EventTarget {
+    dataset = {}
+    children = []
+    classList = { add() {} }
+    append(child) { this.children.push(child) }
+    setAttribute() {}
+}
 const source = readFileSync(new URL('../src/views/view-track.js', import.meta.url), 'utf8')
     .replace(/^import .*$/gm, '').replace('export class ViewTrack', 'class ViewTrack')
 vm.runInNewContext(source, {
     ...model, ...geometry, ...interaction, structuredClone, crypto,
-    HTMLElement: class {}, customElements: { define: (_, constructor) => { ViewTrack = constructor } },
+    HTMLElement: class {}, customElements: { define: (tag, constructor) => { if (tag === 'view-track') ViewTrack = constructor } },
+    document: { createElement: () => new ToolbarElement() },
 })
 
 function editor() {
@@ -41,6 +50,29 @@ function pointer(x, y, attributes = {}, extra = {}) {
     return { button: 0, pointerId: 1, clientX: x, clientY: y, shiftKey: false,
         preventDefault() {}, target: { getAttribute(name) { return attributes[name] ?? null } }, ...extra }
 }
+
+test('clicking the finish flag moves the rendered marker and is undoable', async () => {
+    const view = editor()
+    Object.assign(view, {
+        abort: new AbortController(), controls: [], parentElement: new ToolbarElement(),
+        updateControls() {}, render() { this.finishMarker = renderFinishLine(this.history.model) },
+    })
+    view.mountControls()
+    const flag = view.controls[0].children.flatMap(group => group.children)
+        .find(button => button.dataset.action === 'setSelectedFinish')
+    const before = structuredClone(view.history.model)
+    view.selected.add('b')
+    flag.dispatchEvent(new Event('click'))
+    await Promise.resolve()
+    assert.deepEqual(view.history.model, { ...before, finishPointId: 'b' })
+    assert.match(view.finishMarker, /translate\(500 100\)/)
+    view.deleteSelected()
+    assert.equal(view.history.model.finishPointId, 'c')
+    view.undo()
+    assert.equal(view.history.model.finishPointId, 'b')
+    view.undo()
+    assert.deepEqual(view.history.model, before)
+})
 
 test('Select clicks a road segment without adding points or entering history', () => {
     const view = editor()

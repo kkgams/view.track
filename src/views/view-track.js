@@ -44,7 +44,9 @@ export class ViewTrack extends HTMLElement {
         this.style.display = "contents"
         this.abort = new AbortController()
         this.innerHTML = `<svg xmlns="${SVG_NS}" width="100%" height="100%" viewBox="0 0 1200 800" tabindex="0" role="img" aria-label="Track editor. Add points on or outside the road, connect ends, or select points and segments. Shift-click extends selection. Hold Space to pan."></svg>
-<aside><fieldset><legend>Road styles</legend>
+<aside><fieldset><legend>Theme</legend>
+<select data-element="theme-picker" aria-label="Theme" disabled></select>
+</fieldset><fieldset><legend>Road styles</legend>
 <table class="compact-actions" aria-label="Road styles"><thead><tr><th scope="col">Name</th><th scope="col">Used</th><th scope="col">Action</th></tr></thead><tbody data-element="road-styles"></tbody></table>
 <button type="button" data-element="add-style">Add road style</button>
 </fieldset><form autocomplete="off">
@@ -68,28 +70,12 @@ export class ViewTrack extends HTMLElement {
 <fieldset><legend>Grid</legend><label><input data-field="grid" type="checkbox"> Show grid</label>
 <label><input data-field="snap" type="checkbox"> Snap to grid</label>
 <label>Grid size <input data-field="gridSize" type="number" min="5" max="200" step="1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></label></fieldset>
-<fieldset><legend>Road appearance</legend>
-<label>Rendering <select data-section="rendering" data-field="mode"><option value="centerline">Centerline only</option><option value="road">Styled road</option></select></label>
-<label>Road width <input data-section="rendering" data-field="roadWidth" type="number" min="1" max="200" step="any"></label>
-<label>Road color <input data-section="rendering" data-field="roadColor" type="text" maxlength="7" placeholder="#454b55"></label>
-<label>Shoulder width per side <input data-section="rendering" data-field="edgeWidth" type="number" min="0" max="50" step="any"></label>
-<label>Shoulder color <input data-section="rendering" data-field="edgeColor" type="text" maxlength="7" placeholder="#eeeeee"></label>
-<label>Outline thickness per side <input data-section="rendering" data-field="outlineWidth" type="number" min="0" max="50" step="any"></label>
-<label>Outline color <input data-section="rendering" data-field="outlineColor" type="text" maxlength="7" placeholder="#15191f"></label>
-<label><input data-section="rendering" data-field="centerlineVisible" type="checkbox"> Centerline marking</label>
-<label>Marking color <input data-section="rendering" data-field="centerlineColor" type="text" maxlength="7" placeholder="#f5d76e"></label>
-<label>Dash lengths (empty = solid) <input data-section="rendering" data-field="centerlineDash" type="text" maxlength="128" placeholder="8 10"></label>
-</fieldset></form></aside><footer><output aria-live="polite"></output></footer>`
+</form></aside><footer><output aria-live="polite"></output></footer>`
         this.svg = this.querySelector("svg")
         this.status = this.querySelector("output")
         this.fields = [...this.querySelectorAll("[data-field]")]
-        for (const field of this.querySelectorAll(
-            '[data-section="rendering"]:is(input[type="text"], input[type="number"])',
-        )) {
-            for (const attribute of ["autocomplete", "autocorrect", "autocapitalize"])
-                field.setAttribute(attribute, "off")
-            field.spellcheck = false
-        }
+        this.themePicker = this.querySelector('[data-element="theme-picker"]')
+        this.themePicker.addEventListener("change", () => this.changeTheme(), { signal: this.abort.signal })
         this.querySelector("form").addEventListener("submit", (event) => event.preventDefault(), {
             signal: this.abort.signal,
         })
@@ -175,9 +161,8 @@ export class ViewTrack extends HTMLElement {
             methods[`tool_${index + 1}`] = () => viewOk(this.setTool(tool))
         registerViewPlugin(this, methods)
         const source = this.getAttribute("data-source") || initialSource
-        this.render()
-        this.resizeObserver.observe(this.svg)
-        if (source && source !== this.path) void this.perform(() => this.open(source))
+        this.busy = true
+        void this.initializeThemes(source, this.abort.signal)
     }
 
     disconnectedCallback() {
@@ -206,6 +191,7 @@ export class ViewTrack extends HTMLElement {
                     ["select", "Select points or segments", "select_all", "V"],
                     ["draw", "Add point", "edit", "D"],
                     ["splitSelected", "Split road at selected point", "content_cut"],
+                    ["setSelectedFinish", "Set selected point as finish line", "flag"],
                     ["deleteSelected", "Delete selected points", "delete"],
                 ],
             ],
@@ -263,8 +249,8 @@ export class ViewTrack extends HTMLElement {
                             this.setTool(action)
                             return
                         }
-                        if (action === "splitSelected") {
-                            this.splitSelected()
+                        if (action === "splitSelected" || action === "setSelectedFinish") {
+                            this[action]()
                             return
                         }
                         if (action === "preview") {
@@ -304,15 +290,48 @@ export class ViewTrack extends HTMLElement {
         return result
     }
 
+    async initializeThemes(source, signal) {
+        try {
+            const themes = await loadTrackThemes(this.viewConfig?.config ?? {}, async (path) =>
+                unwrap(await runtime.invoke("fs/fs::read-text", path)),
+            )
+            if (signal.aborted) return
+            this.themes = themes
+            this.themePicker.innerHTML = [...themes]
+                .map(([id, { name }]) => `<option value="${id}">${escapeXml(name)}</option>`)
+                .join("")
+            this.busy = false
+            this.render()
+            this.resizeObserver.observe(this.svg)
+            if (source && source !== this.path) await this.perform(() => this.open(source))
+        } catch (error) {
+            if (signal.aborted) return
+            this.busy = true
+            this.status.textContent = `Error: ${error.message}`
+            this.status.className = "danger"
+        }
+    }
+
+    changeTheme() {
+        if (this.busy) return
+        this.cancelDrag()
+        const themeId = resolveTrackTheme(this.themes, this.themePicker.value)
+        this.history.commit({ ...this.history.model, themeId })
+        this.render()
+    }
+
+    currentTheme(model = this.history.model) {
+        return this.themes.get(resolveTrackTheme(this.themes, model.themeId))
+    }
+
     changeField(field) {
-        if (this.busy || (this.preview && field.dataset.section !== "rendering")) return
+        if (this.busy || this.preview) return
         this.cancelDrag()
         const next = structuredClone(this.history.model)
         const key = field.dataset.field
         if (key === "name") next.name = field.value
         else {
-            const section = field.dataset.section === "rendering" ? next.rendering : next.settings
-            section[key] =
+            next.settings[key] =
                 field.type === "checkbox"
                     ? field.checked
                     : field.type === "number"
@@ -576,12 +595,13 @@ export class ViewTrack extends HTMLElement {
 
     updateControls() {
         const model = this.drag && this.drag.kind === "handle" ? this.drag.draft : this.history.model
+        this.themePicker.value = resolveTrackTheme(this.themes, model.themeId)
+        this.themePicker.disabled = this.busy
         this.updateStyleControls(model)
         this.updateSegmentControls(model)
         for (const field of this.fields) {
-            field.disabled = this.busy || (this.preview && field.dataset.section !== "rendering")
-            const section = field.dataset.section === "rendering" ? model.rendering : model.settings
-            const value = field.dataset.field === "name" ? model.name : section[field.dataset.field]
+            field.disabled = this.busy || this.preview
+            const value = field.dataset.field === "name" ? model.name : model.settings[field.dataset.field]
             // Camera/resize renders must not overwrite an inspector edit awaiting change/blur.
             if (field === document.activeElement && !this.busy) continue
             if (field.type === "checkbox") field.checked = value
@@ -592,8 +612,9 @@ export class ViewTrack extends HTMLElement {
                 const action = button.dataset.action
                 button.disabled =
                     this.busy ||
-                    (this.preview && ["draw", "select", "splitSelected", "deleteSelected"].includes(action)) ||
-                    (action === "splitSelected" && this.selected.size !== 1) ||
+                    (this.preview &&
+                        ["draw", "select", "splitSelected", "setSelectedFinish", "deleteSelected"].includes(action)) ||
+                    (["splitSelected", "setSelectedFinish"].includes(action) && this.selected.size !== 1) ||
                     (action === "deleteSelected" && this.selected.size === 0) ||
                     (action === "undo" && !this.history.past.length) ||
                     (action === "redo" && !this.history.future.length)
@@ -630,14 +651,23 @@ export class ViewTrack extends HTMLElement {
         const gridId = `${this.centerlineId}-grid`
         const limit = TRACK_COORDINATE_LIMIT
         this.svg.innerHTML = `<rect data-element="viewport-background" fill="${this.preview ? "#ffffff" : "#121c28"}"/>
-${!this.preview && model.settings.grid ? `<defs><pattern id="${gridId}" patternUnits="userSpaceOnUse" x="${-half}" y="${-half}" width="${step}" height="${step}">
+${
+    !this.preview && model.settings.grid
+        ? `<defs><pattern id="${gridId}" patternUnits="userSpaceOnUse" x="${-half}" y="${-half}" width="${step}" height="${step}">
 <path d="M ${half} 0 V ${step} M 0 ${half} H ${step}" stroke="#344457" fill="none"/>
-</pattern></defs><rect x="${-limit}" y="${-limit}" width="${2 * limit}" height="${2 * limit}" fill="url(#${gridId})" pointer-events="none"/>` : ""}
-${renderTrack(model, this.centerlineId, this.preview ? "#263b50" : "#91e5ff")}
-${this.preview ? "" : `<g data-element="origin-marker" pointer-events="none" aria-hidden="true">
+</pattern></defs><rect x="${-limit}" y="${-limit}" width="${2 * limit}" height="${2 * limit}" fill="url(#${gridId})" pointer-events="none"/>`
+        : ""
+}
+${renderTrack(model, this.centerlineId, this.preview ? "#263b50" : "#91e5ff", this.currentTheme(model))}
+${renderFinishLine(model, this.currentTheme(model))}
+${
+    this.preview
+        ? ""
+        : `<g data-element="origin-marker" pointer-events="none" aria-hidden="true">
 <path d="M -7 0 H 7 M 0 -7 V 7" stroke="#c5d5e5" stroke-width="1.5"/>
 <text x="10" y="-8" font-size="11" fill="#c5d5e5" stroke="#121c28" stroke-width="2" paint-order="stroke">(0, 0)</text>
-</g>`}
+</g>`
+}
 <g data-element="points"></g>`
         if (!this.preview) {
             this.renderSegmentOverlay(model, scale)
@@ -1105,6 +1135,13 @@ ${this.preview ? "" : `<g data-element="origin-marker" pointer-events="none" ari
         this.selectedSegment = null
         this.render()
     }
+    setSelectedFinish() {
+        if (this.busy || this.preview) return
+        this.cancelDrag()
+        if (this.selected.size !== 1) return
+        this.history.commit(setFinishPoint(this.history.model, [...this.selected][0]))
+        this.render()
+    }
     toggleLoop() {
         if (this.busy || this.preview) return
         this.cancelDrag()
@@ -1167,6 +1204,7 @@ ${this.preview ? "" : `<g data-element="origin-marker" pointer-events="none" ari
         if (!path) return false
         const source = unwrap(await runtime.invoke("fs/fs::read-text", path))
         const model = importBlueprint(source)
+        model.themeId = resolveTrackTheme(this.themes, model.themeId)
         this.cancelDrag()
         // Opening is undoable, so an accidental open cannot discard a sketch.
         this.history.commit(model, { path, saved: JSON.stringify(model) })
@@ -1185,16 +1223,22 @@ ${this.preview ? "" : `<g data-element="origin-marker" pointer-events="none" ari
         return this.write(path.endsWith(".svg") ? path : `${path}.svg`)
     }
     async write(path) {
-        const model = structuredClone(this.history.model)
-        unwrap(await runtime.invoke("fs/fs::write-text", path, exportBlueprint(model)))
+        const model = this.history.model
+        unwrap(await runtime.invoke("fs/fs::write-text", path, this.exportTrack()))
         this.path = path
         this.setAttribute("data-source", path)
         this.saved = JSON.stringify(model)
         this.render()
         return true
     }
+    exportTrack() {
+        const model = this.history.model
+        const themeId = resolveTrackTheme(this.themes, model.themeId)
+        return exportBlueprint({ ...model, themeId }, this.themes.get(themeId))
+    }
+
     download() {
-        const url = URL.createObjectURL(new Blob([exportBlueprint(this.history.model)], { type: "image/svg+xml" }))
+        const url = URL.createObjectURL(new Blob([this.exportTrack()], { type: "image/svg+xml" }))
         const anchor = document.createElement("a")
         anchor.href = url
         anchor.download = `${this.history.model.name.replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 80) || "track"}.svg`

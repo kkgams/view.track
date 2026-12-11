@@ -1,5 +1,13 @@
-import { roadSurfacePath, segmentPath, trackPaintBounds, trackPath, trackRoadMesh, trackRoadWidths, trackSegments } from "./geometry.mjs"
-import { trackRoads, validateBlueprint } from "./model.mjs"
+import {
+    roadSurfacePath,
+    segmentPath,
+    trackPaintBounds,
+    trackPath,
+    trackRoadMesh,
+    trackRoadWidths,
+    trackSegments,
+} from "./geometry.mjs"
+import { isTrackThemeId, trackRoads, validateBlueprint } from "./model.mjs"
 
 export const SVG_NS = "http://www.w3.org/2000/svg"
 export function escapeXml(text) {
@@ -14,7 +22,107 @@ export function escapeXml(text) {
         .replaceAll("'", "&apos;")
 }
 
-export function renderTrack(model, id = "track-centerline", simpleColor = "#263b50") {
+const THEME_TAGS = new Set(["g", "path", "line", "rect", "circle", "ellipse", "polyline", "polygon", "use"])
+const THEME_ATTRS = new Set([
+    "d",
+    "x",
+    "y",
+    "x1",
+    "y1",
+    "x2",
+    "y2",
+    "cx",
+    "cy",
+    "r",
+    "rx",
+    "ry",
+    "width",
+    "height",
+    "points",
+    "transform",
+    "fill",
+    "fill-rule",
+    "fill-opacity",
+    "stroke",
+    "stroke-width",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-opacity",
+    "opacity",
+])
+
+// Theme files are static artwork, not arbitrary SVG documents or live markup.
+export function compileTrackThemeSvg(source, role, Parser = DOMParser) {
+    const fail = (message) => {
+        throw new Error(`Theme ${role}: ${message}`)
+    }
+    if (typeof source !== "string" || /<!DOCTYPE|<!ENTITY/i.test(source)) fail("expected static SVG")
+    const xml = new Parser().parseFromString(source, "image/svg+xml")
+    const root = xml.documentElement
+    if (xml.querySelector("parsererror") || root.localName !== "svg" || root.namespaceURI !== SVG_NS)
+        fail("expected an SVG root with the SVG namespace")
+    let usesTrack = false
+    const draw = (element) => {
+        const tag = element.localName
+        if (element.namespaceURI !== SVG_NS || !THEME_TAGS.has(tag)) fail(`unsupported element ${tag}`)
+        const attrs = [...element.attributes].map(({ name, value, namespaceURI }) => {
+            if (!namespaceURI && name === "href" && tag === "use" && role === "track" && value === "#track-centerline")
+                usesTrack = true
+            else if (namespaceURI || !THEME_ATTRS.has(name) || /url\s*\(/i.test(value))
+                fail(`unsupported attribute ${name}`)
+            return ` ${name}="${escapeXml(value)}"`
+        })
+        if (tag === "use" && element.getAttribute("href") !== "#track-centerline")
+            fail("use must reference #track-centerline")
+        return `<${tag}${attrs.join("")}>${[...element.children].map(draw).join("")}</${tag}>`
+    }
+    const markup = [...root.children].map(draw).join("")
+    if (!markup || (role === "track" && !usesTrack))
+        fail("expected artwork referencing #track-centerline for the track")
+    return markup
+}
+
+export async function loadTrackThemes(config, readText, compile = compileTrackThemeSvg) {
+    if (!Object.hasOwn(config, "themes")) return new Map([["default", { name: "Default" }]])
+    const { themes } = config
+    if (!themes || typeof themes !== "object" || Array.isArray(themes) || !Object.keys(themes).length)
+        throw new Error("view.track themes must be a nonempty object")
+    return new Map(
+        await Promise.all(
+            Object.entries(themes).map(async ([id, theme]) => {
+                if (!isTrackThemeId(id) || typeof theme?.name !== "string" || !theme.name.trim())
+                    throw new Error(`Invalid track theme: ${id}`)
+                const read = async (role) => {
+                    const value = theme.elements?.[role]
+                    if (typeof value !== "string" || !value.trim())
+                        throw new Error(`Theme ${id} is missing ${role} artwork`)
+                    try {
+                        return compile(value.trimStart().startsWith("<") ? value : await readText(value), role)
+                    } catch (error) {
+                        throw new Error(`Theme ${id}: ${error.message}`)
+                    }
+                }
+                return [id, { name: theme.name, track: await read("track"), finish: await read("finish") }]
+            }),
+        ),
+    )
+}
+
+export function resolveTrackTheme(themes, themeId) {
+    // Legacy files without a theme adopt the first project theme on open.
+    const id = themeId ?? themes.keys().next().value
+    if (!themes.has(id)) throw new Error(`Unknown track theme “${id}”`)
+    return id
+}
+
+export function renderTrack(model, id = "track-centerline", simpleColor = "#263b50", theme) {
+    if (theme?.track) {
+        const ref = escapeXml(id)
+        const artwork = theme.track.replaceAll('href="#track-centerline"', `href="#${ref}"`)
+        return `<defs><path d="${trackPath(model)}" id="${ref}"/></defs><g pointer-events="none">${artwork}</g>`
+    }
     const style = model.rendering
     const reference = escapeXml(id)
     const use = (color, width, dash = "") =>
@@ -72,6 +180,27 @@ export function renderTrack(model, id = "track-centerline", simpleColor = "#263b
     return `<defs><path d="${trackPath(model)}" id="${reference}"/></defs>\n<g fill="none" stroke-linecap="round" stroke-linejoin="round" pointer-events="none">${layers.join("")}</g>`
 }
 
+export function renderFinishLine(model, theme) {
+    if (model.finishPointId === null) return ""
+    const point = model.points.find(({ id }) => id === model.finishPointId)
+    if (!point) throw new Error("Missing finish point")
+    const segments = trackSegments(model)
+    const outgoing = segments.find(({ a }) => a === point)
+    const incoming = segments.find(({ b }) => b === point)
+    const segment = outgoing ?? incoming
+    const width = segment
+        ? trackRoadWidths(model)[segment.index][outgoing ? "start" : "end"]
+        : model.rendering.roadWidth
+    const tangent = outgoing ? outgoing.c : incoming?.d
+    const tip = tangent && (tangent.x !== point.x || tangent.y !== point.y) ? tangent : (outgoing?.b ?? incoming?.a)
+    const angle = tip ? (Math.atan2(tip.y - point.y, tip.x - point.x) * 180) / Math.PI + (outgoing ? 0 : 180) : 0
+    if (theme?.finish)
+        return `<g data-element="finish-line" transform="translate(${point.x} ${point.y}) rotate(${angle}) scale(${width})" pointer-events="none"><title>Finish line</title>${theme.finish}</g>`
+    const half = width / 2
+    const size = Math.max(3, width / 6)
+    return `<g data-element="finish-line" transform="translate(${point.x} ${point.y}) rotate(${angle})" pointer-events="none"><title>Finish line</title><line y1="${-half}" y2="${half}" stroke="#15202b" stroke-width="${size + 2}"/><line y1="${-half}" y2="${half}" stroke="#ffffff" stroke-width="${size}"/>${segment ? `<polyline points="${size},${-size} ${size * 2},0 ${size},${size}" fill="none" stroke="#ffffff" stroke-width="2"/>` : ""}</g>`
+}
+
 // Camera-only updates keep the browser's wheel-gesture target mounted.
 export function updateTrackViewport(svg, camera) {
     svg.setAttribute("viewBox", `${camera.x} ${camera.y} ${camera.width} ${camera.height}`)
@@ -118,7 +247,7 @@ export function updateTrackViewport(svg, camera) {
     }
 }
 
-export function exportBlueprint(model) {
+export function exportBlueprint(model, theme) {
     const checked = validateBlueprint(model)
     const metadata = JSON.stringify(checked).replace(
         /[\u007f-\uffff]/g,
@@ -135,7 +264,8 @@ export function exportBlueprint(model) {
 <title>${escapeXml(checked.name)}</title>
 <metadata id="gams-track-blueprint">${escapeXml(metadata)}</metadata>
 <rect${x || y ? ` x="${x}" y="${y}"` : ""} width="${width}" height="${height}" fill="#ffffff"/>
-${renderTrack(checked)}
+${renderTrack(checked, undefined, undefined, theme)}
+${renderFinishLine(checked, theme)}
 </svg>\n`
     if (source.length > 8 * 1024 * 1024) throw new Error("Blueprint SVG exceeds the 8 MiB import limit")
     return source

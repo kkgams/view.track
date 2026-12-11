@@ -49,6 +49,10 @@ export function validateRendering(rendering) {
     }
 }
 
+export function isTrackThemeId(id) {
+    return typeof id === "string" && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)
+}
+
 export function createBlueprint() {
     return {
         format: BLUEPRINT_FORMAT,
@@ -58,6 +62,7 @@ export function createBlueprint() {
         settings: { snap: true, grid: true, gridSize: 40 },
         roads: [],
         points: [],
+        finishPointId: null,
         segments: [],
         styles: [],
         annotations: [],
@@ -142,7 +147,8 @@ export function validateBlueprint(value) {
                     return (
                         handle &&
                         ["x", "y"].every(
-                            (axis) => Number.isFinite(handle[axis]) && Math.abs(handle[axis]) <= 2 * TRACK_COORDINATE_LIMIT,
+                            (axis) =>
+                                Number.isFinite(handle[axis]) && Math.abs(handle[axis]) <= 2 * TRACK_COORDINATE_LIMIT,
                         )
                     )
                 })
@@ -151,7 +157,11 @@ export function validateBlueprint(value) {
         }
     })
     validateRendering(value.rendering)
+    if (Object.hasOwn(value, "themeId") && !isTrackThemeId(value.themeId)) fail("themeId")
     const checked = structuredClone(value)
+    // Older local theme presets are replaced by the project catalog.
+    delete checked.themeName
+    delete checked.themes
     if (checked.version === 1) {
         const closed = checked.settings.closed
         delete checked.settings.closed
@@ -160,6 +170,10 @@ export function validateBlueprint(value) {
             ? [{ id: "road-1", closed, pointIds: checked.points.map((point) => point.id) }]
             : []
     }
+    // Older SVGs have an implicit finish; write it explicitly on the next save.
+    if (!Object.hasOwn(checked, "finishPointId")) checked.finishPointId = checked.roads[0]?.pointIds[0] ?? null
+    if (ids.size ? !ids.has(checked.finishPointId) : checked.finishPointId !== null)
+        fail("finish point must reference a track point (null only for an empty track)")
     return checked
 }
 
@@ -282,6 +296,7 @@ export function trackRoads(model) {
 }
 
 export function syncTrackSegments(model) {
+    if (model.finishPointId === null && model.roads.length) model.finishPointId = model.roads[0].pointIds[0]
     const existing = new Map(model.segments.map((segment) => [JSON.stringify([segment.from, segment.to]), segment]))
     model.segments = trackPointPairs(model).map(
         ([from, to]) =>

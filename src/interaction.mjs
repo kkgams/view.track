@@ -160,8 +160,27 @@ export function addTrackPoint(model, point, originId = null) {
     return syncTrackSegments(next)
 }
 
+export function setFinishPoint(model, pointId) {
+    trackPointRoad(model.roads, pointId)
+    return { ...model, finishPointId: pointId }
+}
+
+function replaceRemovedFinish(model, removed) {
+    if (!removed.has(model.finishPointId)) return
+    const road = trackPointRoad(model.roads, model.finishPointId)
+    const index = road.pointIds.indexOf(model.finishPointId)
+    model.finishPointId =
+        road.pointIds.slice(index + 1).find((id) => !removed.has(id)) ??
+        (isTrackLoop(road)
+            ? road.pointIds.slice(0, index).find((id) => !removed.has(id))
+            : road.pointIds.slice(0, index).findLast((id) => !removed.has(id))) ??
+        model.roads.flatMap(({ pointIds }) => pointIds).find((id) => !removed.has(id)) ??
+        null
+}
+
 export function deleteTrackPoints(model, ids) {
     const next = structuredClone(model)
+    replaceRemovedFinish(next, ids)
     next.points = next.points.filter((point) => !ids.has(point.id))
     for (const road of next.roads) road.pointIds = road.pointIds.filter((id) => !ids.has(id))
     next.roads = next.roads.filter((road) => road.pointIds.length)
@@ -185,6 +204,7 @@ function isTrackEndpoint(road, pointId) {
 // Cutting removes incident edges rather than bridging the gap as deletion does.
 export function splitTrackPoint(model, pointId) {
     const next = validateBlueprint(model)
+    replaceRemovedFinish(next, new Set([pointId]))
     const road = trackPointRoad(next.roads, pointId)
     const index = road.pointIds.indexOf(pointId)
     const before = road.pointIds.slice(0, index),
@@ -254,6 +274,7 @@ export function mergeTrackEndpoints(model, sourceId, targetId) {
         if (segment.to === sourceId) segment.to = targetId
     }
     next.points = next.points.filter((point) => point.id !== sourceId)
+    if (next.finishPointId === sourceId) next.finishPointId = targetId
     next.roads = next.roads.filter((road) => road !== source)
     return syncTrackSegments(next)
 }

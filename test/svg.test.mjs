@@ -112,6 +112,7 @@ test('export preserves extensions and annotations without embedding their markup
     value.points = [{ id: attack, x: 1, y: 2, extension: { text: attack } }]
     value.roads = [{ id: 'road-1', closed: false, pointIds: [attack] }]
     value.annotations = [{ text: attack }]
+    value.finishPointId = attack
     const before = structuredClone(value)
     syncTrackSegments(value)
     const svg = exportBlueprint(value)
@@ -125,6 +126,7 @@ test('export geometry covers empty, single, open straight and closed curved trac
     assert.match(exportBlueprint(value), /<path d="" /)
     value.points = [{ id: 'a', x: 10, y: 20 }]
     value.roads = [{ id: 'road-1', closed: false, pointIds: ['a'] }]
+    value.finishPointId = 'a'
     assert.match(exportBlueprint(value), /<path d="M 10 20" /)
     value.points.push({ id: 'b', x: 30, y: 40 }, { id: 'c', x: 50, y: 20 })
     value.roads[0].pointIds.push('b', 'c')

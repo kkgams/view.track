@@ -95,6 +95,7 @@ test('validation preserves JSON extension fields and annotations with deep isola
     value.points = [{ id: 'p', x: 0, y: 0, extension: { speed: 3 } }]
     value.roads = [{ id: 'road-1', closed: false, pointIds: ['p'] }]
     value.annotations = [{ kind: 'future', nested: { text: '<note>' } }]
+    value.finishPointId = 'p'
     const checked = validateBlueprint(value)
     assert.deepEqual(checked, value)
     checked.extension.unknown.push('edit')
@@ -128,6 +129,7 @@ test('history clones initial and committed inputs and preserves extension data a
     next.name = 'Changed'
     next.points.push({ id: 'p', x: 2, y: 3, extension: { flag: true } })
     next.roads.push({ id: 'road-1', closed: false, pointIds: ['p'] })
+    next.finishPointId = 'p'
     next.annotations.push({ text: 'retained' })
     assert.equal(history.commit(next), true)
     next.points[0].extension.flag = false
