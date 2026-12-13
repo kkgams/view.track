@@ -1,7 +1,25 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createBlueprint, syncTrackSegments } from '../src/model.mjs'
-import { pointsInBox, moveTrackSelection, zoomTrackCamera, fitTrackCamera } from '../src/interaction.mjs'
+import { pointsInBox, moveTrackSelection, moveTrackLineSelection, deleteTrackLineSelection, zoomTrackCamera, fitTrackCamera } from '../src/interaction.mjs'
+
+test('box-selected line waypoints move as a group and delete without touching other points', () => {
+    const line = { closed: true, points: [
+        { x: 99997, y: 1, speedMps: 4 }, { x: 99998, y: 3, heightM: 2 },
+        { x: 10, y: 0 }, { x: 20, y: 1 }, { x: 30, y: 0 },
+    ] }
+    const selected = pointsInBox(line.points, { x: 99996, y: 0 }, { x: 100000, y: 4 }, [], (_, i) => i)
+    assert.deepEqual(selected, new Set([0, 1]))
+    const moved = moveTrackLineSelection(line, selected, { x: 7, y: -.5 })
+    assert.deepEqual(moved.points, [
+        { x: 99999, y: .5, speedMps: 4 }, { x: 100000, y: 2.5, heightM: 2 }, ...line.points.slice(2),
+    ])
+    assert.equal(line.points[0].x, 99997)
+    const shortened = deleteTrackLineSelection(moved, selected)
+    assert.deepEqual(shortened.points, line.points.slice(2))
+    assert.equal(deleteTrackLineSelection(shortened, new Set([0])), shortened)
+    assert.equal(deleteTrackLineSelection({ ...shortened, closed: false }, new Set([0])).points.length, 2)
+})
 
 function near(actual, expected) {
     assert.ok(Number.isFinite(actual) && Math.abs(actual - expected) < 1e-9, `${actual} != ${expected}`)

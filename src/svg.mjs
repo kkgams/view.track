@@ -7,7 +7,52 @@ import {
     trackRoadWidths,
     trackSegments,
 } from "./geometry.mjs"
-import { isTrackThemeId, trackRoads, validateBlueprint } from "./model.mjs"
+import { isTrackPositionInBounds, isTrackThemeId, trackRoads, validateBlueprint } from "./model.mjs"
+
+export function importTrackLine(source) {
+    if (source.length > 2 * 1024 * 1024) throw new Error("Track line exceeds 2 MiB")
+    return validateTrackLine(JSON.parse(source))
+}
+
+export function validateTrackLine(line) {
+    if (line?.format !== "gams.track-line" || line.version !== 1)
+        throw new Error("Expected a version 1 gams.track-line file")
+    if (typeof line.name !== "string" || !line.name.trim() || line.name.length > 1000 ||
+        typeof line.closed !== "boolean" || !Array.isArray(line.points) ||
+        line.points.length < (line.closed ? 3 : 2) || line.points.length > 10000)
+        throw new Error("Invalid track line name, closure, or point count")
+    for (const [index, point] of line.points.entries()) {
+        if (!point || !isTrackPositionInBounds(point.x, point.y) ||
+            (Object.hasOwn(point, "heightM") && !Number.isFinite(point.heightM)) ||
+            (Object.hasOwn(point, "speedMps") && (!Number.isFinite(point.speedMps) || point.speedMps < 0)))
+            throw new Error(`Invalid track line point ${index + 1}`)
+    }
+    return line
+}
+
+export function trackLineWithPoint(line, index, point) {
+    return { ...line, points: line.points.map((current, i) => i === index ? point : current) }
+}
+
+export function insertTrackLinePoint(line, index) {
+    const a = line.points[index]
+    const b = line.points[index + 1] ?? (line.closed ? line.points[0] : null)
+    if (!b || line.points.length === 10000) return line
+    const point = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+    for (const key of ["heightM", "speedMps"])
+        if (Object.hasOwn(a, key) && Object.hasOwn(b, key)) point[key] = a[key] / 2 + b[key] / 2
+    return { ...line, points: [...line.points.slice(0, index + 1), point, ...line.points.slice(index + 1)] }
+}
+
+export function renderTrackLine(line) {
+    const path = line.points.map(({ x, y }) => `${x} ${y}`).join(" L ")
+    const { x, y } = line.points[0]
+    return `<g pointer-events="none" aria-hidden="true">
+<path d="M ${path}${line.closed ? " Z" : ""}" fill="none" stroke="#121c28" stroke-width="6" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
+<path d="M ${path}${line.closed ? " Z" : ""}" fill="none" stroke="#ffcf66" stroke-width="3" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
+<path d="M ${x} ${y} h 0" stroke="#ffcf66" stroke-width="9" vector-effect="non-scaling-stroke" stroke-linecap="round"/>
+</g>`
+}
 
 export const SVG_NS = "http://www.w3.org/2000/svg"
 export function escapeXml(text) {

@@ -2,7 +2,7 @@ import { trackSegments } from "./geometry.mjs"
 import { TRACK_COORDINATE_LIMIT, placePoint, snapTrackCoordinate, syncTrackSegments, trackRoads, validateBlueprint } from "./model.mjs"
 
 // Selection and camera state are session-only; neither changes the SVG document schema.
-export function pointsInBox(points, start, end, base = []) {
+export function pointsInBox(points, start, end, base = [], key = (point) => point.id) {
     const minX = Math.min(start.x, end.x),
         maxX = Math.max(start.x, end.x)
     const minY = Math.min(start.y, end.y),
@@ -10,30 +10,43 @@ export function pointsInBox(points, start, end, base = []) {
     return new Set([
         ...base,
         ...points
-            .filter((point) => point.x >= minX && point.x <= maxX && point.y >= minY && point.y <= maxY)
-            .map((point) => point.id),
+            .flatMap((point, index) => point.x >= minX && point.x <= maxX && point.y >= minY && point.y <= maxY
+                ? [key(point, index)] : []),
     ])
 }
 
 export function moveTrackSelection(model, ids, delta) {
     const next = structuredClone(model)
-    const selected = model.points.filter((point) => ids.has(point.id))
-    if (!selected.length) return next
+    next.points = translatedTrackPoints(next.points, (point) => ids.has(point.id), {
+        x: snapTrackCoordinate(model, delta.x), y: snapTrackCoordinate(model, delta.y),
+    })
+    return next
+}
+
+export function moveTrackLineSelection(line, indices, delta) {
+    return { ...line, points: translatedTrackPoints(line.points, (_, index) => indices.has(index), delta) }
+}
+
+export function deleteTrackLineSelection(line, indices) {
+    const points = line.points.filter((_, index) => !indices.has(index))
+    return points.length < (line.closed ? 3 : 2) ? line : { ...line, points }
+}
+
+function translatedTrackPoints(points, isSelected, delta) {
+    const selected = points.filter(isSelected)
+    if (!selected.length) return points
     const limit = TRACK_COORDINATE_LIMIT
     const clamp = (value, low, high) => Math.max(low, Math.min(high, value))
     // Clamp one common translation so relative distances stay intact.
     const translation = (axis) => {
         const values = selected.map((point) => point[axis])
-        return clamp(snapTrackCoordinate(model, delta[axis]), -limit - Math.min(...values), limit - Math.max(...values))
+        return clamp(delta[axis], -limit - Math.min(...values), limit - Math.max(...values))
     }
     const dx = translation("x"), dy = translation("y")
-    for (const point of next.points)
-        if (ids.has(point.id)) {
-            // Correct floating-point roundoff when the translation lands at a coordinate limit.
-            point.x = clamp(point.x + dx, -limit, limit)
-            point.y = clamp(point.y + dy, -limit, limit)
-        }
-    return next
+    // Correct floating-point roundoff when the translation lands at a coordinate limit.
+    return points.map((point, index) => isSelected(point, index)
+        ? { ...point, x: clamp(point.x + dx, -limit, limit), y: clamp(point.y + dy, -limit, limit) }
+        : point)
 }
 
 export function trackWheelZoomFactor(deltaY, deltaMode, pageHeight) {

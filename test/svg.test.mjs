@@ -1,8 +1,46 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createBlueprint, syncTrackSegments } from '../src/model.mjs'
+import { createBlueprint, syncTrackSegments, TrackHistory } from '../src/model.mjs'
 import { trackPath, trackRoadMesh } from '../src/geometry.mjs'
-import { SVG_NS, escapeXml, exportBlueprint } from '../src/svg.mjs'
+import { SVG_NS, escapeXml, exportBlueprint, importTrackLine, insertTrackLinePoint, renderTrackLine, trackLineWithPoint, validateTrackLine } from '../src/svg.mjs'
+
+const line = {
+    format: 'gams.track-line', version: 1, name: 'Outside approach', closed: false,
+    points: [{ x: -3, y: 1, heightM: -.2, speedMps: 0 }, { x: 4, y: 2 }],
+}
+
+test('loads generic open or closed line overlays in blueprint coordinates', () => {
+    assert.deepEqual(importTrackLine(JSON.stringify(line)), line)
+    assert.match(renderTrackLine(line), /d="M -3 1 L 4 2"/)
+    const closed = { ...line, closed: true, points: [...line.points, { x: 7, y: -4 }] }
+    assert.match(renderTrackLine(importTrackLine(JSON.stringify(closed))), /d="M -3 1 L 4 2 L 7 -4 Z"/)
+})
+
+test('rejects invalid line formats and coordinates before rendering', () => {
+    for (const invalid of [
+        { ...line, version: 2 }, { ...line, closed: true },
+        ...[{ x: '1', y: 2 }, { x: 100001, y: 0 }, { x: 2, y: 2, speedMps: -1 }, { x: 2, y: 2, heightM: null }]
+            .map(point => ({ ...line, points: [line.points[0], point] })),
+    ]) assert.throws(() => importTrackLine(JSON.stringify(invalid)))
+})
+
+test('edits a line independently, with undo and a round trip through its own format', () => {
+    const source = { ...line, closed: true, points: [...line.points, { x: 7, y: -4, heightM: 2, speedMps: 10 }] }
+    const road = new TrackHistory()
+    const originalRoad = exportBlueprint(road.model)
+    const history = new TrackHistory(source, null, validateTrackLine)
+    assert.ok(history.commit(insertTrackLinePoint(history.model, 2)))
+    assert.deepEqual(history.model.points[3], { x: 2, y: -1.5, heightM: .9, speedMps: 5 })
+    const moved = { ...history.model.points[3], x: 3, speedMps: 6 }
+    assert.ok(history.commit(trackLineWithPoint(history.model, 3, moved)))
+    assert.deepEqual(importTrackLine(JSON.stringify(history.model)).points[3], moved)
+    assert.ok(history.undo())
+    assert.equal(history.model.points[3].speedMps, 5)
+    assert.ok(history.redo())
+    assert.equal(history.model.points[3].speedMps, 6)
+    assert.strictEqual(insertTrackLinePoint(line, 1), line) // No edge after an open endpoint.
+    assert.equal(exportBlueprint(road.model), originalRoad)
+})
 
 // Serialization only; actual XML parsing belongs to browser integration tests.
 function metadataJson(svg) {

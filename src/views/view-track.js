@@ -10,6 +10,9 @@ export class ViewTrack extends HTMLElement {
         this.selectedSegment = null
         this.selectedStyle = null
         this.preview = false
+        this.mode = "track"
+        this.lineOverlay = null
+        this.lineSelection = new Set()
         this.tool = "draw"
         this.spacePressed = false
         this.camera = { x: 0, y: 0, width: model.viewport.width, height: model.viewport.height }
@@ -44,7 +47,19 @@ export class ViewTrack extends HTMLElement {
         this.style.display = "contents"
         this.abort = new AbortController()
         this.innerHTML = `<svg xmlns="${SVG_NS}" width="100%" height="100%" viewBox="0 0 1200 800" tabindex="0" role="img" aria-label="Track editor. Add points on or outside the road, connect ends, or select points and segments. Shift-click extends selection. Hold Space to pan."></svg>
-<aside><fieldset><legend>Theme</legend>
+<aside><div role="tablist" aria-label="Track editor mode">
+<button type="button" role="tab" data-mode="track" id="${this.centerlineId}-tab-track" aria-controls="${this.centerlineId}-panel-track" aria-selected="true">Track</button>
+<button type="button" role="tab" data-mode="lines" id="${this.centerlineId}-tab-lines" aria-controls="${this.centerlineId}-panel-lines" aria-selected="false" tabindex="-1">Driving lines</button>
+</div>
+<div role="tabpanel" id="${this.centerlineId}-panel-lines" aria-labelledby="${this.centerlineId}-tab-lines" data-element="line-controls" hidden>
+<p data-element="line-name"></p><fieldset data-element="line-point-controls" disabled><legend>Waypoint</legend>
+<label>X <input data-line-field="x" type="number" step="any" min="-100000" max="100000" required></label>
+<label>Y <input data-line-field="y" type="number" step="any" min="-100000" max="100000" required></label>
+<label>Height (m) <input data-line-field="heightM" type="number" step="any"></label>
+<label>Speed (m/s) <input data-line-field="speedMps" type="number" step="any" min="0"></label>
+<button type="button" data-element="insert-line-point">Insert after</button>
+</fieldset></div>
+<div role="tabpanel" id="${this.centerlineId}-panel-track" aria-labelledby="${this.centerlineId}-tab-track" data-element="track-controls"><fieldset><legend>Theme</legend>
 <select data-element="theme-picker" aria-label="Theme" disabled></select>
 </fieldset><fieldset><legend>Road styles</legend>
 <table class="compact-actions" aria-label="Road styles"><thead><tr><th scope="col">Name</th><th scope="col">Used</th><th scope="col">Action</th></tr></thead><tbody data-element="road-styles"></tbody></table>
@@ -73,9 +88,30 @@ export class ViewTrack extends HTMLElement {
 <fieldset><legend>Grid</legend><label><input data-field="grid" type="checkbox"> Show grid</label>
 <label><input data-field="snap" type="checkbox"> Snap to grid</label>
 <label>Grid size <input data-field="gridSize" type="number" min="5" max="200" step="1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></label></fieldset>
-</form></aside><footer><output aria-live="polite"></output></footer>`
+</form></div></aside><footer><output aria-live="polite"></output></footer>`
         this.svg = this.querySelector("svg")
         this.status = this.querySelector("output")
+        const element = (name) => this.querySelector(`[data-element="${name}"]`)
+        const listenControl = (target, type, action) => target.addEventListener(type, action, { signal: this.abort.signal })
+        this.modeTabs = [...this.querySelectorAll('[role="tab"]')]
+        this.trackControls = element("track-controls")
+        this.lineControls = element("line-controls")
+        this.linePointControls = element("line-point-controls")
+        this.lineName = element("line-name")
+        this.insertLinePointButton = element("insert-line-point")
+        this.lineFields = [...this.querySelectorAll("[data-line-field]")]
+        for (const [index, tab] of this.modeTabs.entries()) {
+            listenControl(tab, "click", () => this.setMode(tab.dataset.mode))
+            listenControl(tab, "keydown", (event) => {
+                if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return
+                event.preventDefault()
+                const next = this.modeTabs[event.key === "Home" ? 0 : event.key === "End" ? 1 : 1 - index]
+                this.setMode(next.dataset.mode)
+                next.focus()
+            })
+        }
+        listenControl(this.insertLinePointButton, "click", () => this.insertLinePoint())
+        for (const field of this.lineFields) listenControl(field, "change", () => this.changeLinePoint(field))
         this.fields = [...this.querySelectorAll("[data-field]")]
         this.themePicker = this.querySelector('[data-element="theme-picker"]')
         this.themePicker.addEventListener("change", () => this.changeTheme(), { signal: this.abort.signal })
@@ -182,19 +218,20 @@ export class ViewTrack extends HTMLElement {
             [
                 "file-actions",
                 [
-                    ["open", "Open SVG", "folder_open"],
+                    ["open", "Open SVG", "folder_open", null, "track"],
+                    ["openLine", "Import line…", "folder_open", null, "lines"],
                     ["save", "Save", "save"],
                     ["saveAs", "Save as", "save_as"],
-                    ["download", "Download SVG", "download"],
+                    ["download", "Download SVG", "download", null, "track"],
                 ],
             ],
             [
                 "tool-actions",
                 [
                     ["select", "Select points or segments", "select_all", "V"],
-                    ["draw", "Add point", "edit", "D"],
-                    ["splitSelected", "Split road at selected point", "content_cut"],
-                    ["setSelectedFinish", "Set selected point as finish line", "flag"],
+                    ["draw", "Add point", "edit", "D", "track"],
+                    ["splitSelected", "Split road at selected point", "content_cut", null, "track"],
+                    ["setSelectedFinish", "Set selected point as finish line", "flag", null, "track"],
                     ["deleteSelected", "Delete selected points", "delete"],
                 ],
             ],
@@ -221,11 +258,12 @@ export class ViewTrack extends HTMLElement {
             const group = document.createElement("div")
             group.setAttribute("role", "buttongroup")
             group.dataset.element = name
-            for (const [action, label, symbol, shortcut] of actions) {
+            for (const [action, label, symbol, shortcut, mode] of actions) {
                 const button = document.createElement("button")
                 button.type = "button"
                 button.setAttribute("aria-label", label)
                 button.dataset.action = action
+                if (mode) button.dataset.mode = mode
                 const icon = document.createElement("i")
                 icon.setAttribute("aria-hidden", "true")
                 icon.textContent = symbol
@@ -238,7 +276,7 @@ export class ViewTrack extends HTMLElement {
                         const rect = button.getBoundingClientRect()
                         void runtime
                             .call("ui.tooltip.tip", {
-                                content: shortcut ? `${label} (${shortcut})` : button.getAttribute("aria-label"),
+                                content: `${button.getAttribute("aria-label")}${shortcut ? ` (${shortcut})` : ""}`,
                                 anchor: { kind: "aabb", x: rect.x, y: rect.y, width: rect.width, height: rect.height },
                             })
                             .then((result) => unwrap(result))
@@ -598,7 +636,40 @@ export class ViewTrack extends HTMLElement {
         return roads.length === 0 && this.selected.size === 0 && model.roads.length === 1 ? model.roads[0] : null
     }
 
+    get lineDocument() {
+        return this.lineOverlay?.path === this.path ? this.lineOverlay : null
+    }
+
+    get lineDirty() {
+        const doc = this.lineDocument
+        return doc !== null && JSON.stringify(doc.history.model) !== doc.saved
+    }
+
+    get linePoint() {
+        return this.lineSelection.size === 1 ? this.lineSelection.values().next().value : -1
+    }
+
     updateControls() {
+        const editingLine = this.mode === "lines"
+        const history = editingLine ? this.lineDocument?.history : this.history
+        const line = this.drag?.kind === "line" ? this.drag.draft : history?.model
+        const waypoint = editingLine ? line?.points[this.linePoint] : null
+        for (const tab of this.modeTabs) {
+            const active = tab.dataset.mode === this.mode
+            tab.setAttribute("aria-selected", String(active))
+            tab.tabIndex = active ? 0 : -1
+            tab.disabled = this.busy
+        }
+        this.trackControls.hidden = editingLine
+        this.lineControls.hidden = !editingLine
+        this.lineName.textContent = editingLine && line ? `${line.name} · ${line.points.length} points${this.lineDirty ? " · Unsaved" : ""}` : ""
+        this.linePointControls.disabled = this.busy || this.preview || !waypoint
+        for (const field of this.lineFields)
+            if (field !== document.activeElement) field.value = waypoint?.[field.dataset.lineField] ?? ""
+        this.insertLinePointButton.disabled = !waypoint || line.points.length >= 10000 ||
+            (!line.closed && this.linePoint === line.points.length - 1)
+        const canDeleteLinePoints = editingLine && line && this.lineSelection.size > 0 &&
+            line.points.length - this.lineSelection.size >= (line.closed ? 3 : 2)
         const model = this.drag && this.drag.kind === "handle" ? this.drag.draft : this.history.model
         this.themePicker.value = resolveTrackTheme(this.themes, model.themeId)
         this.themePicker.disabled = this.busy
@@ -618,17 +689,26 @@ export class ViewTrack extends HTMLElement {
         for (const group of this.controls)
             for (const button of group.querySelectorAll("button")) {
                 const action = button.dataset.action
+                const hidden = button.dataset.mode && button.dataset.mode !== this.mode
+                button.style.display = hidden ? "none" : ""
                 button.disabled =
-                    this.busy ||
+                    this.busy || hidden ||
+                    (action === "openLine" && this.lineDirty) ||
+                    (editingLine && ["save", "saveAs", "select"].includes(action) && !history) ||
                     (this.preview &&
                         ["draw", "select", "splitSelected", "setSelectedFinish", "deleteSelected"].includes(action)) ||
                     (["splitSelected", "setSelectedFinish"].includes(action) && this.selected.size !== 1) ||
-                    (action === "deleteSelected" && this.selected.size === 0) ||
-                    (action === "undo" && !this.history.past.length) ||
-                    (action === "redo" && !this.history.future.length)
+                    (action === "deleteSelected" && (editingLine ? !canDeleteLinePoints : this.selected.size === 0)) ||
+                    (action === "undo" && !history?.past.length) ||
+                    (action === "redo" && !history?.future.length)
+                if (action === "save") button.setAttribute("aria-label", editingLine ? "Save line" : "Save")
+                if (action === "saveAs") button.setAttribute("aria-label", editingLine ? "Save line as" : "Save as")
+                if (action === "deleteSelected") button.setAttribute("aria-label", editingLine ? "Delete selected waypoints" : "Delete selected points")
+                if (action === "select") button.setAttribute("aria-label", editingLine ? "Select waypoints" : "Select points or segments")
                 if (["draw", "select"].includes(action)) {
-                    button.setAttribute("aria-pressed", String(action === this.tool))
-                    button.classList.toggle("accent", action === this.tool)
+                    const active = action === (editingLine ? "select" : this.tool)
+                    button.setAttribute("aria-pressed", String(active))
+                    button.classList.toggle("accent", active)
                 }
                 if (action === "preview") button.setAttribute("aria-pressed", String(this.preview))
             }
@@ -648,7 +728,7 @@ export class ViewTrack extends HTMLElement {
                 ? "grabbing"
                 : this.spacePressed
                   ? "grab"
-                  : this.tool === "select"
+                  : this.mode === "lines" || this.tool === "select"
                     ? "default"
                     : "crosshair",
         )
@@ -657,6 +737,8 @@ export class ViewTrack extends HTMLElement {
         const step = model.settings.gridSize
         const half = step / 2
         const gridId = `${this.centerlineId}-grid`
+        const line = this.mode === "lines" && !this.preview
+            ? (this.drag?.kind === "line" ? this.drag.draft : this.lineDocument?.history.model) : null
         const limit = TRACK_COORDINATE_LIMIT
         this.svg.innerHTML = `<rect data-element="viewport-background" fill="${this.preview ? "#ffffff" : "#121c28"}"/>
 ${
@@ -668,6 +750,7 @@ ${
 }
 ${renderTrack(model, this.centerlineId, this.preview ? "#263b50" : "#91e5ff", this.currentTheme(model))}
 ${renderFinishLine(model, this.currentTheme(model))}
+${line ? renderTrackLine(line) : ""}
 ${
     this.preview
         ? ""
@@ -677,7 +760,13 @@ ${
 </g>`
 }
 <g data-element="points"></g>`
-        if (!this.preview) {
+        if (line) {
+            const layer = this.svg.querySelector('[data-element="points"]')
+            layer.innerHTML = line.points.map(({ x, y }, i) =>
+                `<circle cx="${x}" cy="${y}" r="${5 / scale}" fill="${this.lineSelection.has(i) ? "#ffffff" : "#ffcf66"}" stroke="#121c28" stroke-width="${2 / scale}" data-line-point="${i}" aria-label="Waypoint ${i + 1}"/>`,
+            ).join("")
+        }
+        if (!this.preview && this.mode === "track") {
             this.renderSegmentOverlay(model, scale)
             const layer = this.svg.querySelector('[data-element="points"]')
             model.points.forEach((point, index) => {
@@ -728,7 +817,7 @@ ${
                 }
             })
         }
-        if (this.drag && this.drag.kind === "box") {
+        if (this.drag && ["box", "line-box"].includes(this.drag.kind)) {
             const { start, end } = this.drag
             const box = document.createElementNS(SVG_NS, "rect")
             box.dataset.element = "selection-box"
@@ -811,6 +900,12 @@ ${
         const dirty = JSON.stringify(this.history.model) !== this.saved
         const road = this.activeRoad(model)
         this.status.className = ""
+        if (this.mode === "lines") {
+            this.status.textContent = this.lineDocument
+                ? `${this.lineDirty ? "Unsaved · " : ""}${this.lineDocument.file}${this.lineSelection.size ? ` · ${this.lineSelection.size} selected` : ""}`
+                : "Import a track line to edit its waypoints."
+            return
+        }
         this.status.textContent = `${dirty ? "Unsaved · " : ""}${this.path || "New blueprint"} · ${model.roads.length} roads${road ? ` · Road ${model.roads.indexOf(road) + 1} (${road.closed && road.pointIds.length > 2 ? "loop" : "open"})` : ""} · ${model.points.length} points · ${this.selected.size} points selected${this.selectedSegment ? ` · Segment ${model.segments.findIndex((segment) => segment.id === this.selectedSegment) + 1}` : ""} · ${Math.round((model.viewport.width / camera.width) * 100)}%${this.preview ? " · Preview" : this.drag?.mergeTarget ? " · Release to merge roads" : ""}`
     }
 
@@ -826,9 +921,22 @@ ${
         return new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse())
     }
 
+    setMode(mode) {
+        if (this.busy || this.mode === mode) return
+        this.cancelDrag()
+        this.mode = mode
+        this.preview = false
+        this.render()
+    }
+
     setTool(tool) {
         if (!["draw", "select"].includes(tool)) throw new Error(`Unknown track tool: ${tool}`)
         if (this.busy || this.preview) return false
+        if (this.mode === "lines") {
+            if (tool !== "select" || !this.lineDocument) return false
+            this.svg.focus()
+            return true
+        }
         this.cancelDrag()
         this.tool = tool
         this.render()
@@ -905,6 +1013,26 @@ ${
                 camera: { ...this.camera },
                 scale: this.screenScale(),
                 temporary: this.spacePressed,
+            }
+        } else if (this.mode === "lines") {
+            if (!this.lineDocument) return
+            const beforeSelection = new Set(this.lineSelection)
+            const hit = event.target.getAttribute("data-line-point")
+            if (hit === null) {
+                const base = event.shiftKey ? beforeSelection : new Set()
+                this.lineSelection = new Set(base)
+                this.drag = { kind: "line-box", pointerId: event.pointerId, start: position, end: position,
+                    base, beforeSelection }
+            } else {
+                const index = Number(hit)
+                if (event.shiftKey && this.lineSelection.delete(index)) {
+                    this.render()
+                    return
+                }
+                if (event.shiftKey) this.lineSelection.add(index)
+                else if (!this.lineSelection.has(index)) this.lineSelection = new Set([index])
+                this.drag = { kind: "line", pointerId: event.pointerId, start: position, beforeSelection,
+                    draft: this.lineDocument.history.model }
             }
         } else {
             const id = event.target.getAttribute("data-id")
@@ -1023,6 +1151,16 @@ ${
                 x: drag.camera.x - (event.clientX - drag.clientX) / drag.scale,
                 y: drag.camera.y - (event.clientY - drag.clientY) / drag.scale,
             }
+        } else if (drag.kind === "line" || drag.kind === "line-box") {
+            const position = this.canvasPoint(event)
+            const line = this.lineDocument.history.model
+            if (drag.kind === "line-box") {
+                drag.end = position
+                this.lineSelection = pointsInBox(line.points, drag.start, position, drag.base, (_, index) => index)
+            } else {
+                drag.draft = moveTrackLineSelection(line, this.lineSelection,
+                    { x: position.x - drag.start.x, y: position.y - drag.start.y })
+            }
         } else {
             const position = this.canvasPoint(event)
             if (drag.kind === "box") {
@@ -1067,6 +1205,7 @@ ${
             this.history.commit(mergeTrackEndpoints(drag.draft, [...drag.ids][0], drag.mergeTarget))
             this.selected = new Set([drag.mergeTarget])
         } else if (["move", "handle"].includes(drag.kind)) this.history.commit(drag.draft)
+        else if (drag.kind === "line") this.lineDocument.history.commit(drag.draft)
         this.render()
     }
 
@@ -1081,6 +1220,7 @@ ${
         const drag = this.releaseDrag()
         if (!drag) return
         if (drag.kind === "pan") this.camera = drag.camera
+        else if (drag.kind === "line" || drag.kind === "line-box") this.lineSelection = drag.beforeSelection
         else {
             this.selected = drag.beforeSelection
             this.selectedSegment = drag.beforeSegment
@@ -1117,8 +1257,13 @@ ${
         } else if (mod && key === "a" && !this.preview) {
             event.preventDefault()
             this.cancelDrag()
-            this.selectedSegment = null
-            this.selected = new Set(this.history.model.points.map((point) => point.id))
+            if (this.mode === "lines") {
+                const line = this.lineDocument?.history.model
+                if (line) this.lineSelection = new Set(line.points.keys())
+            } else {
+                this.selectedSegment = null
+                this.selected = new Set(this.history.model.points.map((point) => point.id))
+            }
             this.render()
         } else if (!mod && !event.altKey && ["d", "v"].includes(key)) {
             event.preventDefault()
@@ -1128,6 +1273,7 @@ ${
             this.deleteSelected()
         } else if (event.key === "Escape") {
             if (this.drag) this.cancelDrag()
+            else if (this.mode === "lines") this.lineSelection.clear()
             else {
                 this.selected.clear()
                 this.selectedSegment = null
@@ -1139,6 +1285,11 @@ ${
 
     clearSelection() {
         this.cancelDrag()
+        if (this.mode === "lines") {
+            this.lineSelection.clear()
+            this.render()
+            return
+        }
         this.selected.clear()
         this.selectedSegment = null
         this.render()
@@ -1146,6 +1297,13 @@ ${
     deleteSelected() {
         if (this.preview) return
         this.cancelDrag()
+        if (this.mode === "lines") {
+            const history = this.lineDocument?.history
+            if (!history || !this.lineSelection.size) return
+            if (history.commit(deleteTrackLineSelection(history.model, this.lineSelection))) this.lineSelection.clear()
+            this.render()
+            return
+        }
         this.history.commit(deleteTrackPoints(this.history.model, this.selected))
         this.selected.clear()
         this.selectedSegment = null
@@ -1182,6 +1340,12 @@ ${
     }
     undo() {
         this.cancelDrag()
+        if (this.mode === "lines") {
+            this.lineDocument?.history.undo()
+            this.lineSelection.clear()
+            this.render()
+            return
+        }
         const context = this.history.context
         this.history.undo()
         if (context !== this.history.context) this.resetCamera()
@@ -1189,22 +1353,74 @@ ${
     }
     redo() {
         this.cancelDrag()
+        if (this.mode === "lines") {
+            this.lineDocument?.history.redo()
+            this.lineSelection.clear()
+            this.render()
+            return
+        }
         const context = this.history.context
         this.history.redo()
         if (context !== this.history.context) this.resetCamera()
         this.render()
     }
 
-    async choose(mode) {
+    changeLinePoint(field) {
+        const history = this.lineDocument.history
+        const point = { ...history.model.points[this.linePoint] }
+        const key = field.dataset.lineField
+        if (!field.reportValidity()) return
+        if (field.value === "") delete point[key]
+        else point[key] = field.valueAsNumber
+        history.commit(trackLineWithPoint(history.model, this.linePoint, point))
+        this.render()
+    }
+
+    insertLinePoint() {
+        const history = this.lineDocument.history
+        if (history.commit(insertTrackLinePoint(history.model, this.linePoint)))
+            this.lineSelection = new Set([this.linePoint + 1])
+        this.render()
+    }
+
+    async openLine() {
+        if (this.lineDirty) throw new Error("Save or undo line edits before importing another line")
+        const file = await this.choose("chooser", "*.track-line.json")
+        if (!file) return false
+        const source = unwrap(await runtime.invoke("fs/fs::read-text", file))
+        const line = importTrackLine(source)
+        this.lineOverlay = { path: this.path, file, history: new TrackHistory(line, null, validateTrackLine),
+            saved: JSON.stringify(line) }
+        this.lineSelection.clear()
+        return true
+    }
+
+    async saveLine(saveAs = false) {
+        const doc = this.lineDocument
+        if (!doc) return false
+        let file = saveAs ? await this.choose("saver", "*.track-line.json") : doc.file
+        if (!file) return false
+        if (!file.endsWith(".track-line.json")) file += ".track-line.json"
+        const line = doc.history.model
+        unwrap(await runtime.invoke("fs/fs::write-text", file, `${JSON.stringify(line, null, 2)}\n`))
+        doc.file = file
+        doc.saved = JSON.stringify(line)
+        return true
+    }
+
+    async choose(mode, filter = "*.svg") {
+        const line = filter !== "*.svg"
+        const name = line ? this.lineDocument?.history.model.name ?? "driving-line" : this.history.model.name
+        const defaultName = `${name.replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 80) || "track"}${filter.slice(1)}`
         const result = unwrap(
             await runtime.call("ui.popup.open", {
-                title: mode === "chooser" ? "Open track SVG" : "Save track SVG",
+                title: mode === "chooser" ? (line ? "Import track line" : "Open track SVG") : (line ? "Save track line" : "Save track SVG"),
                 size: "medium",
                 tag: "view-files",
                 props: {
                     mode,
-                    filter: "*.svg",
-                    defaultName: `${this.history.model.name.replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 80) || "track"}.svg`,
+                    filter,
+                    defaultName,
                 },
             }),
         )
@@ -1220,6 +1436,7 @@ ${
     }
 
     async open(input) {
+        if (this.lineDirty) throw new Error("Save or undo line edits before opening another blueprint")
         const path =
             typeof input === "string"
                 ? input
@@ -1240,9 +1457,11 @@ ${
     }
 
     async save() {
+        if (this.mode === "lines") return this.saveLine()
         return this.path ? this.write(this.path) : this.saveAs()
     }
     async saveAs() {
+        if (this.mode === "lines") return this.saveLine(true)
         const path = await this.choose("saver")
         if (!path) return false
         return this.write(path.endsWith(".svg") ? path : `${path}.svg`)
@@ -1250,6 +1469,7 @@ ${
     async write(path) {
         const model = this.history.model
         unwrap(await runtime.invoke("fs/fs::write-text", path, this.exportTrack()))
+        if (this.lineDocument) this.lineDocument.path = path
         this.path = path
         this.setAttribute("data-source", path)
         this.saved = JSON.stringify(model)

@@ -180,8 +180,11 @@ export function validateBlueprint(value) {
 }
 
 export class TrackHistory {
-    constructor(model = createBlueprint(), context = null) {
-        this.model = validateBlueprint(model)
+    #validate
+
+    constructor(model = createBlueprint(), context = null, validate = validateBlueprint) {
+        this.#validate = validate
+        this.model = validate(model)
         this.context = context
         this.past = []
         this.future = []
@@ -189,7 +192,7 @@ export class TrackHistory {
         this.futureContexts = []
     }
     commit(next, context = this.context) {
-        const checked = validateBlueprint(next)
+        const checked = this.#validate(next)
         if (context === this.context && JSON.stringify(checked) === JSON.stringify(this.model)) return false
         this.past.push(this.model)
         this.pastContexts.push(this.context)

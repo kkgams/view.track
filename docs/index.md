@@ -282,6 +282,44 @@ length. Colors accept six-digit hex values only. Road surfaces are generated SVG
 geometry, not separately editable road edges or 3D meshes. Whole-path layering does
 not establish over/under ordering at crossings.
 
+## Edit driving lines
+
+Switch between the **Track** and **Driving lines** tabs at the top of the
+sidebar. The header switches with the active tab. In Driving lines, the
+blueprint is a read-only reference. Use **Import line…** in the header to open
+a `*.track-line.json` file from any producer.
+
+Click one waypoint to inspect its coordinates, height and speed. Drag a box
+from empty space or Shift-click to select multiple waypoints, then drag any
+selected point to move the group. **Insert after** bisects the next segment
+when one waypoint is selected. Use the header's **Delete selected waypoints**
+button or press Delete to remove the selection. A closed line must keep at
+least three waypoints and an open line at least two. Undo and redo affect only
+the line in this mode. Use the toolbar **Save line** to update the
+file or **Save line as** to keep the input untouched. Lines are not written to
+the road SVG and are hidden in artwork preview.
+
+```json
+{
+  "format": "gams.track-line",
+  "version": 1,
+  "name": "Outside approach",
+  "closed": false,
+  "points": [
+    {"x": 44, "y": -25, "heightM": 0.4, "speedMps": 11},
+    {"x": 48, "y": -25}
+  ]
+}
+```
+
+Points are ordered in travel direction. `x` and `y` use the blueprint's
+coordinate system (right/down), independent of the SVG viewBox. Optional
+`heightM` is the sample's vertical coordinate in metres in the producer's
+frame, not an instruction to raise the road. Optional `speedMps` is a
+nonnegative speed sample. Open lines require at least two points; closed lines
+require three and connect the last point to the first without a duplicate
+endpoint. Files are limited to 2 MiB of text and 10,000 points.
+
 ## Editable SVG format
 
 The SVG contains one direct child `<metadata id="gams-track-blueprint">` whose
