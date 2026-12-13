@@ -44,6 +44,7 @@ export class ViewTrack extends HTMLElement {
 
     connectedCallback() {
         const initialSource = this.getAttribute("data-source")
+        const lineSource = this.getAttribute("data-line-source")
         this.style.display = "contents"
         this.abort = new AbortController()
         this.innerHTML = `<svg xmlns="${SVG_NS}" width="100%" height="100%" viewBox="0 0 1200 800" tabindex="0" role="img" aria-label="Track editor. Add points on or outside the road, connect ends, or select points and segments. Shift-click extends selection. Hold Space to pan."></svg>
@@ -52,7 +53,12 @@ export class ViewTrack extends HTMLElement {
 <button type="button" role="tab" data-mode="lines" id="${this.centerlineId}-tab-lines" aria-controls="${this.centerlineId}-panel-lines" aria-selected="false" tabindex="-1">Driving lines</button>
 </div>
 <div role="tabpanel" id="${this.centerlineId}-panel-lines" aria-labelledby="${this.centerlineId}-tab-lines" data-element="line-controls" hidden>
-<p data-element="line-name"></p><fieldset data-element="line-point-controls" disabled><legend>Waypoint</legend>
+<p data-element="line-name"></p>
+<fieldset><legend>Passing branches</legend>
+<button type="button" data-element="create-branch">Create passing branch</button>
+<button type="button" data-element="remove-branch">Remove selected branch</button>
+<p>Select two main-line waypoints to create a branch, or select its interior waypoints to remove it.</p>
+</fieldset><fieldset data-element="line-point-controls" disabled><legend>Waypoint</legend>
 <label>X <input data-line-field="x" type="number" step="any" min="-100000" max="100000" required></label>
 <label>Y <input data-line-field="y" type="number" step="any" min="-100000" max="100000" required></label>
 <label>Height (m) <input data-line-field="heightM" type="number" step="any"></label>
@@ -98,6 +104,8 @@ export class ViewTrack extends HTMLElement {
         this.lineControls = element("line-controls")
         this.linePointControls = element("line-point-controls")
         this.lineName = element("line-name")
+        this.createBranchButton = element("create-branch")
+        this.removeBranchButton = element("remove-branch")
         this.insertLinePointButton = element("insert-line-point")
         this.lineFields = [...this.querySelectorAll("[data-line-field]")]
         for (const [index, tab] of this.modeTabs.entries()) {
@@ -110,6 +118,8 @@ export class ViewTrack extends HTMLElement {
                 next.focus()
             })
         }
+        listenControl(this.createBranchButton, "click", () => this.createBranch())
+        listenControl(this.removeBranchButton, "click", () => this.removeBranch())
         listenControl(this.insertLinePointButton, "click", () => this.insertLinePoint())
         for (const field of this.lineFields) listenControl(field, "change", () => this.changeLinePoint(field))
         this.fields = [...this.querySelectorAll("[data-field]")]
@@ -201,7 +211,7 @@ export class ViewTrack extends HTMLElement {
         registerViewPlugin(this, methods)
         const source = this.getAttribute("data-source") || initialSource
         this.busy = true
-        void this.initializeThemes(source, this.abort.signal)
+        void this.initializeThemes(source, lineSource, this.abort.signal)
     }
 
     disconnectedCallback() {
@@ -331,7 +341,7 @@ export class ViewTrack extends HTMLElement {
         return result
     }
 
-    async initializeThemes(source, signal) {
+    async initializeThemes(source, lineSource, signal) {
         try {
             const themes = loadTrackThemes(this.viewConfig?.config ?? {})
             if (signal.aborted) return
@@ -342,7 +352,10 @@ export class ViewTrack extends HTMLElement {
             this.busy = false
             this.render()
             this.resizeObserver.observe(this.svg)
-            if (source && source !== this.path) await this.perform(() => this.open(source))
+            if (source || lineSource) await this.perform(async () => {
+                if (source && source !== this.path) await this.open(source)
+                if (lineSource && !this.lineDocument) await this.openLine(lineSource)
+            })
         } catch (error) {
             if (signal.aborted) return
             this.busy = true
@@ -649,11 +662,26 @@ export class ViewTrack extends HTMLElement {
         return this.lineSelection.size === 1 ? this.lineSelection.values().next().value : -1
     }
 
+    get activeGraph() {
+        return this.drag?.kind === "line" ? this.drag.draft : this.lineDocument?.history.model
+    }
+
+    selectedBranch(line) {
+        let branch = -1
+        for (const index of this.lineSelection) {
+            const route = trackLineWaypointRoute(line, index)?.route
+            if (!route || (branch !== -1 && branch !== route)) return -1
+            branch = route
+        }
+        return branch
+    }
+
     updateControls() {
         const editingLine = this.mode === "lines"
         const history = editingLine ? this.lineDocument?.history : this.history
-        const line = this.drag?.kind === "line" ? this.drag.draft : history?.model
-        const waypoint = editingLine ? line?.points[this.linePoint] : null
+        const line = editingLine ? this.activeGraph : null
+        const selected = trackLineWaypointRoute(line, this.linePoint)
+        const waypoint = selected?.path.points[selected.index]
         for (const tab of this.modeTabs) {
             const active = tab.dataset.mode === this.mode
             tab.setAttribute("aria-selected", String(active))
@@ -662,14 +690,17 @@ export class ViewTrack extends HTMLElement {
         }
         this.trackControls.hidden = editingLine
         this.lineControls.hidden = !editingLine
-        this.lineName.textContent = editingLine && line ? `${line.name} · ${line.points.length} points${this.lineDirty ? " · Unsaved" : ""}` : ""
+        const branchCount = line?.branches?.length ?? 0
+        this.lineName.textContent = line ? `${line.name} · ${line.points.length} points${branchCount ? ` · ${branchCount} ${branchCount === 1 ? "branch" : "branches"}` : ""}${this.lineDirty ? " · Unsaved" : ""}` : ""
+        this.createBranchButton.disabled = this.busy || this.preview || !line?.closed || branchCount >= 16 ||
+            this.lineSelection.size !== 2 || [...this.lineSelection].some(i => i >= line.points.length)
+        this.removeBranchButton.disabled = this.busy || this.preview || this.selectedBranch(line) < 1
         this.linePointControls.disabled = this.busy || this.preview || !waypoint
         for (const field of this.lineFields)
             if (field !== document.activeElement) field.value = waypoint?.[field.dataset.lineField] ?? ""
-        this.insertLinePointButton.disabled = !waypoint || line.points.length >= 10000 ||
-            (!line.closed && this.linePoint === line.points.length - 1)
-        const canDeleteLinePoints = editingLine && line && this.lineSelection.size > 0 &&
-            line.points.length - this.lineSelection.size >= (line.closed ? 3 : 2)
+        this.insertLinePointButton.disabled = !selected || selected.path.points.length >= (selected.route ? 256 : 10000) ||
+            (!selected.route && !line.closed && selected.index === line.points.length - 1)
+        const canDeleteLinePoints = canDeleteTrackLineWaypoints(line, this.lineSelection)
         const model = this.drag && this.drag.kind === "handle" ? this.drag.draft : this.history.model
         this.themePicker.value = resolveTrackTheme(this.themes, model.themeId)
         this.themePicker.disabled = this.busy
@@ -737,8 +768,10 @@ export class ViewTrack extends HTMLElement {
         const step = model.settings.gridSize
         const half = step / 2
         const gridId = `${this.centerlineId}-grid`
-        const line = this.mode === "lines" && !this.preview
-            ? (this.drag?.kind === "line" ? this.drag.draft : this.lineDocument?.history.model) : null
+        const line = this.mode === "lines" && !this.preview ? this.activeGraph : null
+        const branches = line?.branches ?? []
+        const colors = ["#80e9ff", "#e5aaff", "#aee88f", "#ffa78d"]
+        const branchColor = index => colors[index % colors.length]
         const limit = TRACK_COORDINATE_LIMIT
         this.svg.innerHTML = `<rect data-element="viewport-background" fill="${this.preview ? "#ffffff" : "#121c28"}"/>
 ${
@@ -751,6 +784,7 @@ ${
 ${renderTrack(model, this.centerlineId, this.preview ? "#263b50" : "#91e5ff", this.currentTheme(model))}
 ${renderFinishLine(model, this.currentTheme(model))}
 ${line ? renderTrackLine(line) : ""}
+${branches.map((branch, index) => renderTrackLine(passingBranchView(line, branch), branchColor(index))).join("")}
 ${
     this.preview
         ? ""
@@ -762,9 +796,15 @@ ${
 <g data-element="points"></g>`
         if (line) {
             const layer = this.svg.querySelector('[data-element="points"]')
-            layer.innerHTML = line.points.map(({ x, y }, i) =>
-                `<circle cx="${x}" cy="${y}" r="${5 / scale}" fill="${this.lineSelection.has(i) ? "#ffffff" : "#ffcf66"}" stroke="#121c28" stroke-width="${2 / scale}" data-line-point="${i}" aria-label="Waypoint ${i + 1}"/>`,
-            ).join("")
+            const anchors = new Set(branches.flatMap(branch => [branch.fork, branch.merge]))
+            let index = 0
+            layer.innerHTML = [line, ...branches].map((route, routeIndex) => route.points.map(({ x, y, id }, i) => {
+                const selected = this.lineSelection.has(index)
+                const color = selected ? "#ffffff" : routeIndex ? branchColor(routeIndex - 1) : "#ffcf66"
+                const stroke = !routeIndex && anchors.has(id) ? "#80e9ff" : "#121c28"
+                const label = routeIndex ? `Branch ${routeIndex}` : "Main line"
+                return `<circle cx="${x}" cy="${y}" r="${5 / scale}" fill="${color}" stroke="${stroke}" stroke-width="${2 / scale}" data-line-point="${index++}" aria-label="${label} waypoint ${i + 1}"/>`
+            }).join("")).join("")
         }
         if (!this.preview && this.mode === "track") {
             this.renderSegmentOverlay(model, scale)
@@ -1032,7 +1072,7 @@ ${
                 if (event.shiftKey) this.lineSelection.add(index)
                 else if (!this.lineSelection.has(index)) this.lineSelection = new Set([index])
                 this.drag = { kind: "line", pointerId: event.pointerId, start: position, beforeSelection,
-                    draft: this.lineDocument.history.model }
+                    draft: this.activeGraph }
             }
         } else {
             const id = event.target.getAttribute("data-id")
@@ -1154,12 +1194,16 @@ ${
         } else if (drag.kind === "line" || drag.kind === "line-box") {
             const position = this.canvasPoint(event)
             const line = this.lineDocument.history.model
+            const points = trackLineWaypoints(line)
             if (drag.kind === "line-box") {
                 drag.end = position
-                this.lineSelection = pointsInBox(line.points, drag.start, position, drag.base, (_, index) => index)
+                this.lineSelection = pointsInBox(points, drag.start, position, drag.base, (_, index) => index)
             } else {
-                drag.draft = moveTrackLineSelection(line, this.lineSelection,
-                    { x: position.x - drag.start.x, y: position.y - drag.start.y })
+                const moved = moveTrackLineSelection({ points }, this.lineSelection,
+                    { x: position.x - drag.start.x, y: position.y - drag.start.y }).points
+                drag.draft = mapTrackLineRoutes(line, (route, start) => ({
+                    ...route, points: moved.slice(start, start + route.points.length),
+                }))
             }
         } else {
             const position = this.canvasPoint(event)
@@ -1258,8 +1302,8 @@ ${
             event.preventDefault()
             this.cancelDrag()
             if (this.mode === "lines") {
-                const line = this.lineDocument?.history.model
-                if (line) this.lineSelection = new Set(line.points.keys())
+                const line = this.activeGraph
+                if (line) this.lineSelection = new Set(trackLineWaypoints(line).keys())
             } else {
                 this.selectedSegment = null
                 this.selected = new Set(this.history.model.points.map((point) => point.id))
@@ -1298,9 +1342,12 @@ ${
         if (this.preview) return
         this.cancelDrag()
         if (this.mode === "lines") {
-            const history = this.lineDocument?.history
-            if (!history || !this.lineSelection.size) return
-            if (history.commit(deleteTrackLineSelection(history.model, this.lineSelection))) this.lineSelection.clear()
+            const line = this.activeGraph
+            if (!canDeleteTrackLineWaypoints(line, this.lineSelection)) return
+            this.lineDocument.history.commit(mapTrackLineRoutes(line, (route, start) => ({
+                ...route, points: route.points.filter((_, i) => !this.lineSelection.has(start + i)),
+            })))
+            this.lineSelection.clear()
             this.render()
             return
         }
@@ -1365,27 +1412,51 @@ ${
         this.render()
     }
 
+    createBranch() {
+        const history = this.lineDocument.history
+        const start = trackLineWaypoints(history.model).length
+        const [fork, merge] = [...this.lineSelection].sort((a, b) => a - b)
+        const line = createPassingBranch(history.model, fork, merge)
+        history.commit(line)
+        this.lineSelection = new Set(line.branches.at(-1).points.map((_, i) => start + i))
+        this.render()
+    }
+
+    removeBranch() {
+        const history = this.lineDocument.history
+        const index = this.selectedBranch(history.model) - 1
+        history.commit({ ...history.model, branches: history.model.branches.filter((_, i) => i !== index) })
+        this.lineSelection.clear()
+        this.render()
+    }
+
     changeLinePoint(field) {
         const history = this.lineDocument.history
-        const point = { ...history.model.points[this.linePoint] }
+        const selected = trackLineWaypointRoute(history.model, this.linePoint)
+        const point = { ...selected.path.points[selected.index] }
         const key = field.dataset.lineField
         if (!field.reportValidity()) return
         if (field.value === "") delete point[key]
         else point[key] = field.valueAsNumber
-        history.commit(trackLineWithPoint(history.model, this.linePoint, point))
+        history.commit(mapTrackLineRoutes(history.model, (route, start) => start === selected.start
+            ? trackLineWithPoint(route, selected.index, point) : route))
         this.render()
     }
 
     insertLinePoint() {
         const history = this.lineDocument.history
-        if (history.commit(insertTrackLinePoint(history.model, this.linePoint)))
+        const line = history.model
+        const selected = trackLineWaypointRoute(line, this.linePoint)
+        const endpoint = selected.route ? line.points.find(point => point.id === selected.path.merge) : null
+        if (history.commit(mapTrackLineRoutes(line, (route, start) => start === selected.start
+            ? insertTrackLinePoint(route, selected.index, endpoint) : route)))
             this.lineSelection = new Set([this.linePoint + 1])
         this.render()
     }
 
-    async openLine() {
+    async openLine(sourcePath) {
         if (this.lineDirty) throw new Error("Save or undo line edits before importing another line")
-        const file = await this.choose("chooser", "*.track-line.json")
+        const file = sourcePath ?? await this.choose("chooser", "*.track-line.json")
         if (!file) return false
         const source = unwrap(await runtime.invoke("fs/fs::read-text", file))
         const line = importTrackLine(source)

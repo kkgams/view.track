@@ -41,7 +41,16 @@ The local `gams.json` pins filesystem/layout plugins v0.2.0, six UI Services
 v0.2.0, `view.files` v1.0.0 and `theme.gams` v1.0.2. File chooser Views select
 their entries from the existing `view.files-1.0.0.zip` release. The editor uses
 `fs/fs::read-text`, `fs/fs::write-text` and `ui.popup.open`, and registers through
-the Host's `/util/view-plugin.js`. Optional `data-source` selects an initial SVG.
+the Host's `/util/view-plugin.js`. Use `data-source` for the initial road SVG and
+`data-line-source` for an optional driving line to load alongside it:
+
+```html
+<view-track data-source="tracks/loop/blueprint.svg"
+            data-line-source="tracks/loop/rival.track-line.json" />
+```
+
+Both paths are relative to the GAMS project. Open the **Driving lines** tab to
+edit the loaded file without importing it manually.
 Host-dispatched open, save, saveAs, undo, redo, deleteSelected, clearSelection,
 zoomIn, zoomOut and zoomFit actions share the toolbar's operation guard. The
 standard tool_1 and tool_2 actions select Add point and Select.
@@ -319,6 +328,24 @@ frame, not an instruction to raise the road. Optional `speedMps` is a
 nonnegative speed sample. Open lines require at least two points; closed lines
 require three and connect the last point to the first without a duplicate
 endpoint. Files are limited to 2 MiB of text and 10,000 points.
+
+### Passing branches
+
+On a closed line, select two main waypoints and choose **Create passing branch**.
+The three starting waypoints are selected so you can drag them together. Repeat
+with another pair, or reuse the same fork and merge for a parallel option.
+Main-line and branch waypoints are editable together: click, Shift-click, or
+box-select across routes and drag the selection. A junction is a shared
+waypoint; moving it updates every connected branch. To remove a route, select
+its interior waypoints and choose **Remove selected branch**. Remove every
+branch attached to a junction before deleting that junction.
+
+The v1 JSON can include a `branches` array with up to 16 entries, for example:
+`[{"kind":"pass","fork":"waypoint-a","merge":"waypoint-b","points":[{"x":170,"y":50}]}]`.
+Fork and merge reference unique `id` strings on main waypoints in travel
+order. Each branch lists only its interior points. Earlier files with a
+single `branch` object are promoted to the array on import. The editor saves
+drafts without game-specific checks; the consuming game validates them.
 
 ## Editable SVG format
 

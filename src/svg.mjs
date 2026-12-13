@@ -11,7 +11,13 @@ import { isTrackPositionInBounds, isTrackThemeId, trackRoads, validateBlueprint 
 
 export function importTrackLine(source) {
     if (source.length > 2 * 1024 * 1024) throw new Error("Track line exceeds 2 MiB")
-    return validateTrackLine(JSON.parse(source))
+    const line = JSON.parse(source)
+    if (line && Object.hasOwn(line, "branch")) {
+        if (Object.hasOwn(line, "branches")) throw new Error("Use only one passing branch field")
+        const { branch, ...rest } = line
+        return validateTrackLine({ ...rest, branches: [branch] })
+    }
+    return validateTrackLine(line)
 }
 
 export function validateTrackLine(line) {
@@ -21,36 +27,121 @@ export function validateTrackLine(line) {
         typeof line.closed !== "boolean" || !Array.isArray(line.points) ||
         line.points.length < (line.closed ? 3 : 2) || line.points.length > 10000)
         throw new Error("Invalid track line name, closure, or point count")
-    for (const [index, point] of line.points.entries()) {
-        if (!point || !isTrackPositionInBounds(point.x, point.y) ||
-            (Object.hasOwn(point, "heightM") && !Number.isFinite(point.heightM)) ||
-            (Object.hasOwn(point, "speedMps") && (!Number.isFinite(point.speedMps) || point.speedMps < 0)))
-            throw new Error(`Invalid track line point ${index + 1}`)
+    const ids = new Map()
+    line.points.forEach((point, index) => {
+        validateLinePoint(point, `line point ${index + 1}`)
+        if (!Object.hasOwn(point, "id")) return
+        if (typeof point.id !== "string" || !point.id.trim() || ids.has(point.id))
+            throw new Error(`Invalid or duplicate line point ID at ${index + 1}`)
+        ids.set(point.id, index)
+    })
+    if (Object.hasOwn(line, "branches")) {
+        if (!Array.isArray(line.branches) || line.branches.length > 16)
+            throw new Error("Expected an array of up to 16 passing branches")
+        for (const [index, branch] of line.branches.entries()) {
+            if (!line.closed || branch?.kind !== "pass" || !ids.has(branch.fork) || !ids.has(branch.merge) ||
+                ids.get(branch.fork) >= ids.get(branch.merge) || !Array.isArray(branch.points) ||
+                branch.points.length < 1 || branch.points.length > 256)
+                throw new Error(`Branch ${index + 1}: expected ordered fork and merge IDs and 1–256 interior points`)
+            branch.points.forEach((point, i) => validateLinePoint(point, `branch ${index + 1} point ${i + 1}`))
+        }
     }
     return line
+}
+
+function validateLinePoint(point, label) {
+    if (!point || !isTrackPositionInBounds(point.x, point.y) ||
+        (Object.hasOwn(point, "heightM") && !Number.isFinite(point.heightM)) ||
+        (Object.hasOwn(point, "speedMps") && (!Number.isFinite(point.speedMps) || point.speedMps < 0)))
+        throw new Error(`Invalid track ${label}`)
+}
+
+export function passingBranchView(line, { fork, merge, points }) {
+    return { closed: false, points: [line.points.find(p => p.id === fork), ...points, line.points.find(p => p.id === merge)] }
+}
+
+export function createPassingBranch(line, fork, merge) {
+    const points = line.points.slice()
+    const a = points[fork] = { ...points[fork], id: points[fork].id ?? crypto.randomUUID() }
+    const b = points[merge] = { ...points[merge], id: points[merge].id ?? crypto.randomUUID() }
+    const branches = line.branches ?? []
+    const parallels = branches.filter(({ fork, merge }) => fork === a.id && merge === b.id).length
+    const offset = (parallels % 2 === 0 ? 1 : -1) * (.06 + .02 * Math.floor(parallels / 2))
+    const interior = [.25, .5, .75].map(t => {
+        const point = interpolateLinePoint(a, b, t)
+        const x = point.x - (b.y - a.y) * offset
+        const y = point.y + (b.x - a.x) * offset
+        return isTrackPositionInBounds(x, y) ? { ...point, x, y } : point
+    })
+    return validateTrackLine({ ...line, points, branches: [...branches,
+        { kind: "pass", fork: a.id, merge: b.id, points: interior }] })
+}
+
+// Canvas selection indexes each owned waypoint once. Shared anchors live only in the main line.
+export function trackLineWaypoints(line) {
+    return [...line.points, ...(line.branches ?? []).flatMap(branch => branch.points)]
+}
+
+export function trackLineWaypointRoute(line, index) {
+    if (!line || index < 0) return null
+    let start = 0
+    for (const [route, path] of [line, ...(line.branches ?? [])].entries()) {
+        if (index < start + path.points.length) return { route, start, index: index - start, path }
+        start += path.points.length
+    }
+    return null
+}
+
+export function mapTrackLineRoutes(line, map) {
+    let start = line.points.length
+    const points = map(line, 0).points
+    const next = { ...line, points }
+    if (line.branches) next.branches = line.branches.map(branch => {
+        const updated = map(branch, start)
+        start += branch.points.length
+        return updated
+    })
+    return next
+}
+
+export function canDeleteTrackLineWaypoints(line, indices) {
+    if (!line || !indices.size) return false
+    const anchors = new Set((line.branches ?? []).flatMap(branch => [branch.fork, branch.merge]))
+    if (line.points.some((point, index) => anchors.has(point.id) && indices.has(index))) return false
+    let start = 0
+    return [line, ...(line.branches ?? [])].every((route, index) => {
+        const remaining = route.points.filter((_, i) => !indices.has(start + i)).length
+        start += route.points.length
+        return remaining >= (index ? 1 : line.closed ? 3 : 2)
+    })
+}
+
+function interpolateLinePoint(a, b, t) {
+    const point = { x: a.x * (1 - t) + b.x * t, y: a.y * (1 - t) + b.y * t }
+    for (const key of ["heightM", "speedMps"])
+        if (Object.hasOwn(a, key) && Object.hasOwn(b, key)) point[key] = a[key] * (1 - t) + b[key] * t
+    return point
 }
 
 export function trackLineWithPoint(line, index, point) {
     return { ...line, points: line.points.map((current, i) => i === index ? point : current) }
 }
 
-export function insertTrackLinePoint(line, index) {
+export function insertTrackLinePoint(line, index, endpoint = null) {
     const a = line.points[index]
-    const b = line.points[index + 1] ?? (line.closed ? line.points[0] : null)
+    const b = line.points[index + 1] ?? (line.closed ? line.points[0] : endpoint)
     if (!b || line.points.length === 10000) return line
-    const point = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
-    for (const key of ["heightM", "speedMps"])
-        if (Object.hasOwn(a, key) && Object.hasOwn(b, key)) point[key] = a[key] / 2 + b[key] / 2
+    const point = interpolateLinePoint(a, b, .5)
     return { ...line, points: [...line.points.slice(0, index + 1), point, ...line.points.slice(index + 1)] }
 }
 
-export function renderTrackLine(line) {
+export function renderTrackLine(line, color = "#ffcf66") {
     const path = line.points.map(({ x, y }) => `${x} ${y}`).join(" L ")
     const { x, y } = line.points[0]
     return `<g pointer-events="none" aria-hidden="true">
 <path d="M ${path}${line.closed ? " Z" : ""}" fill="none" stroke="#121c28" stroke-width="6" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
-<path d="M ${path}${line.closed ? " Z" : ""}" fill="none" stroke="#ffcf66" stroke-width="3" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
-<path d="M ${x} ${y} h 0" stroke="#ffcf66" stroke-width="9" vector-effect="non-scaling-stroke" stroke-linecap="round"/>
+<path d="M ${path}${line.closed ? " Z" : ""}" fill="none" stroke="${color}" stroke-width="3" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
+<path d="M ${x} ${y} h 0" stroke="${color}" stroke-width="9" vector-effect="non-scaling-stroke" stroke-linecap="round"/>
 </g>`
 }
 

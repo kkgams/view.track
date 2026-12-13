@@ -5,7 +5,10 @@ import vm from 'node:vm'
 import * as model from '../src/model.mjs'
 import * as geometry from '../src/geometry.mjs'
 import * as interaction from '../src/interaction.mjs'
-import { renderFinishLine } from '../src/svg.mjs'
+import * as svg from '../src/svg.mjs'
+const { renderFinishLine } = svg
+const lineFixture = { format: 'gams.track-line', version: 1, name: 'Initial line', closed: false,
+    points: [{ x: 1, y: 2 }, { x: 3, y: 4 }] }
 
 // Unit-test controller transitions without mounting a DOM or substituting Host APIs.
 // Rendering and coordinate transforms are separate browser concerns.
@@ -20,7 +23,13 @@ class ToolbarElement extends EventTarget {
 const source = readFileSync(new URL('../src/views/view-track.js', import.meta.url), 'utf8')
     .replace(/^import .*$/gm, '').replace('export class ViewTrack', 'class ViewTrack')
 vm.runInNewContext(source, {
-    ...model, ...geometry, ...interaction, structuredClone, crypto,
+    ...model, ...geometry, ...interaction, ...svg, structuredClone, crypto,
+    unwrap: value => value,
+    runtime: { invoke(method, path) {
+        assert.equal(method, 'fs/fs::read-text')
+        assert.equal(path, 'tracks/rival.track-line.json')
+        return JSON.stringify(lineFixture)
+    } },
     HTMLElement: class {}, customElements: { define: (tag, constructor) => { if (tag === 'view-track') ViewTrack = constructor } },
     document: { createElement: () => new ToolbarElement() },
 })
@@ -50,6 +59,27 @@ function pointer(x, y, attributes = {}, extra = {}) {
     return { button: 0, pointerId: 1, clientX: x, clientY: y, shiftKey: false,
         preventDefault() {}, target: { getAttribute(name) { return attributes[name] ?? null } }, ...extra }
 }
+
+test('startup loads a configured line against the opened blueprint without a picker', async () => {
+    const view = editor()
+    Object.assign(view, {
+        lineSelection: new Set(), themePicker: {}, resizeObserver: { observe() {} }, updateControls() {},
+        async open(path) { this.path = path },
+        choose() { assert.fail('startup must not show a file chooser') },
+    })
+    const blueprint = 'tracks/blueprint.svg'
+    const line = 'tracks/rival.track-line.json'
+    const signal = new AbortController().signal
+    await view.initializeThemes(blueprint, line, signal)
+    assert.equal(view.lineDocument.path, blueprint)
+    assert.equal(view.lineDocument.file, line)
+    assert.equal(JSON.stringify(view.lineDocument.history.model), JSON.stringify(lineFixture))
+    const document = view.lineDocument
+    document.history.commit({ ...lineFixture, name: 'Edited' })
+    await view.initializeThemes(blueprint, line, signal)
+    assert.equal(view.lineDocument, document)
+    assert.equal(view.lineDocument.history.model.name, 'Edited')
+})
 
 test('clicking the finish flag moves the rendered marker and is undoable', async () => {
     const view = editor()

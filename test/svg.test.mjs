@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createBlueprint, syncTrackSegments, TrackHistory } from '../src/model.mjs'
 import { trackPath, trackRoadMesh } from '../src/geometry.mjs'
-import { SVG_NS, escapeXml, exportBlueprint, importTrackLine, insertTrackLinePoint, renderTrackLine, trackLineWithPoint, validateTrackLine } from '../src/svg.mjs'
+import { moveTrackLineSelection } from '../src/interaction.mjs'
+import { SVG_NS, canDeleteTrackLineWaypoints, createPassingBranch, escapeXml, exportBlueprint, importTrackLine, insertTrackLinePoint, mapTrackLineRoutes, passingBranchView, renderTrackLine, trackLineWaypointRoute, trackLineWaypoints, trackLineWithPoint, validateTrackLine } from '../src/svg.mjs'
 
 const line = {
     format: 'gams.track-line', version: 1, name: 'Outside approach', closed: false,
@@ -40,6 +41,43 @@ test('edits a line independently, with undo and a round trip through its own for
     assert.equal(history.model.points[3].speedMps, 6)
     assert.strictEqual(insertTrackLinePoint(line, 1), line) // No edge after an open endpoint.
     assert.equal(exportBlueprint(road.model), originalRoad)
+})
+
+test('passing branch anchors stay attached to main waypoints through edits', () => {
+    const main = { ...line, closed: true, points: [...line.points, { x: 7, y: -4 }] }
+    const graph = createPassingBranch(main, 1, 2)
+    assert.equal(graph.branches[0].kind, 'pass')
+    assert.deepEqual(passingBranchView(graph, graph.branches[0]).points.slice(1, -1), graph.branches[0].points)
+    const inserted = insertTrackLinePoint(graph, 0)
+    const moved = trackLineWithPoint(inserted, 2, { ...inserted.points[2], x: 5 })
+    const reopened = importTrackLine(JSON.stringify(moved))
+    assert.equal(passingBranchView(reopened, reopened.branches[0]).points[0].x, 5)
+    assert.equal(passingBranchView(reopened, reopened.branches[0]).points.at(-1).x, 7)
+    assert.throws(() => validateTrackLine({ ...reopened, points: reopened.points.slice(0, -1) }), /fork and merge/)
+})
+
+test('multiple editable branches share anchors without duplicating selectable waypoints', () => {
+    const main = { ...line, closed: true, points: [...line.points, { x: 7, y: -4 }] }
+    const graph = createPassingBranch(createPassingBranch(main, 0, 2), 0, 2)
+    assert.notDeepEqual(graph.branches[0].points, graph.branches[1].points)
+    const points = trackLineWaypoints(graph)
+    assert.equal(points.length, 9)
+    assert.deepEqual(trackLineWaypointRoute(graph, 6), { route: 2, start: 6, index: 0, path: graph.branches[1] })
+    const moved = moveTrackLineSelection({ points }, new Set([0, 3, 6]), { x: 1, y: 1 }).points
+    const edited = mapTrackLineRoutes(graph, (route, start) => ({
+        ...route, points: moved.slice(start, start + route.points.length),
+    }))
+    for (const [i, branch] of edited.branches.entries()) {
+        const path = passingBranchView(edited, branch)
+        assert.strictEqual(path.points[0], edited.points[0])
+        assert.equal(path.points[1].x, graph.branches[i].points[0].x + 1)
+    }
+    assert.equal(canDeleteTrackLineWaypoints(edited, new Set([0])), false)
+    assert.equal(canDeleteTrackLineWaypoints(edited, new Set([3, 4, 5])), false)
+    assert.equal(canDeleteTrackLineWaypoints(edited, new Set([3, 6])), true)
+    assert.deepEqual(importTrackLine(JSON.stringify(edited)), edited)
+    const { branches, ...legacy } = graph
+    assert.deepEqual(importTrackLine(JSON.stringify({ ...legacy, branch: branches[0] })).branches, [branches[0]])
 })
 
 // Serialization only; actual XML parsing belongs to browser integration tests.
