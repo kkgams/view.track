@@ -114,7 +114,12 @@ export function insertTrackPoint(model, index, point, t) {
     const roadIndex = road.pointIds.indexOf(source.a.id)
     road.pointIds.splice(roadIndex + 1, 0, point.id)
     const pointIndex = next.points.findIndex((point) => point.id === source.a.id)
-    next.points.splice(pointIndex + 1, 0, structuredClone(point))
+    const inserted = structuredClone(point)
+    if (!Object.hasOwn(inserted, "elevationM") && (source.a.elevationM || source.b.elevationM)) {
+        const a = source.a.elevationM ?? 0, b = source.b.elevationM ?? 0
+        inserted.elevationM = (1-t)*a + t*b
+    }
+    next.points.splice(pointIndex + 1, 0, inserted)
     syncTrackSegments(next)
     const left = next.segments[index],
         right = next.segments[index + 1]

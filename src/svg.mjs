@@ -22,92 +22,24 @@ export function escapeXml(text) {
         .replaceAll("'", "&apos;")
 }
 
-const THEME_TAGS = new Set(["g", "path", "line", "rect", "circle", "ellipse", "polyline", "polygon", "use"])
-const THEME_ATTRS = new Set([
-    "d",
-    "x",
-    "y",
-    "x1",
-    "y1",
-    "x2",
-    "y2",
-    "cx",
-    "cy",
-    "r",
-    "rx",
-    "ry",
-    "width",
-    "height",
-    "points",
-    "transform",
-    "fill",
-    "fill-rule",
-    "fill-opacity",
-    "stroke",
-    "stroke-width",
-    "stroke-linecap",
-    "stroke-linejoin",
-    "stroke-dasharray",
-    "stroke-dashoffset",
-    "stroke-opacity",
-    "opacity",
-])
+const THEME_COLORS = ["roadColor", "edgeColor", "outlineColor", "centerlineColor", "finishColor", "finishOutlineColor"]
 
-// Theme files are static artwork, not arbitrary SVG documents or live markup.
-export function compileTrackThemeSvg(source, role, Parser = DOMParser) {
-    const fail = (message) => {
-        throw new Error(`Theme ${role}: ${message}`)
-    }
-    if (typeof source !== "string" || /<!DOCTYPE|<!ENTITY/i.test(source)) fail("expected static SVG")
-    const xml = new Parser().parseFromString(source, "image/svg+xml")
-    const root = xml.documentElement
-    if (xml.querySelector("parsererror") || root.localName !== "svg" || root.namespaceURI !== SVG_NS)
-        fail("expected an SVG root with the SVG namespace")
-    let usesTrack = false
-    const draw = (element) => {
-        const tag = element.localName
-        if (element.namespaceURI !== SVG_NS || !THEME_TAGS.has(tag)) fail(`unsupported element ${tag}`)
-        const attrs = [...element.attributes].map(({ name, value, namespaceURI }) => {
-            if (!namespaceURI && name === "href" && tag === "use" && role === "track" && value === "#track-centerline")
-                usesTrack = true
-            else if (namespaceURI || !THEME_ATTRS.has(name) || /url\s*\(/i.test(value))
-                fail(`unsupported attribute ${name}`)
-            return ` ${name}="${escapeXml(value)}"`
-        })
-        if (tag === "use" && element.getAttribute("href") !== "#track-centerline")
-            fail("use must reference #track-centerline")
-        return `<${tag}${attrs.join("")}>${[...element.children].map(draw).join("")}</${tag}>`
-    }
-    const markup = [...root.children].map(draw).join("")
-    if (!markup || (role === "track" && !usesTrack))
-        fail("expected artwork referencing #track-centerline for the track")
-    return markup
-}
-
-export async function loadTrackThemes(config, readText, compile = compileTrackThemeSvg) {
+export function loadTrackThemes(config) {
     if (!Object.hasOwn(config, "themes")) return new Map([["default", { name: "Default" }]])
     const { themes } = config
     if (!themes || typeof themes !== "object" || Array.isArray(themes) || !Object.keys(themes).length)
         throw new Error("view.track themes must be a nonempty object")
-    return new Map(
-        await Promise.all(
-            Object.entries(themes).map(async ([id, theme]) => {
-                if (!isTrackThemeId(id) || typeof theme?.name !== "string" || !theme.name.trim())
-                    throw new Error(`Invalid track theme: ${id}`)
-                const read = async (role) => {
-                    const value = theme.elements?.[role]
-                    if (typeof value !== "string" || !value.trim())
-                        throw new Error(`Theme ${id} is missing ${role} artwork`)
-                    try {
-                        return compile(value.trimStart().startsWith("<") ? value : await readText(value), role)
-                    } catch (error) {
-                        throw new Error(`Theme ${id}: ${error.message}`)
-                    }
-                }
-                return [id, { name: theme.name, track: await read("track"), finish: await read("finish") }]
-            }),
-        ),
-    )
+    return new Map(Object.entries(themes).map(([id, theme]) => {
+        if (!isTrackThemeId(id) || typeof theme?.name !== "string" || !theme.name.trim())
+            throw new Error(`Invalid track theme: ${id}`)
+        const colors = Object.fromEntries(THEME_COLORS.map((key) => {
+            const color = theme.colors?.[key]
+            if (typeof color !== "string" || !/^#[0-9a-f]{6}$/i.test(color))
+                throw new Error(`Theme ${id} requires a hex ${key}`)
+            return [key, color]
+        }))
+        return [id, { name: theme.name, colors }]
+    }))
 }
 
 export function resolveTrackTheme(themes, themeId) {
@@ -118,12 +50,7 @@ export function resolveTrackTheme(themes, themeId) {
 }
 
 export function renderTrack(model, id = "track-centerline", simpleColor = "#263b50", theme) {
-    if (theme?.track) {
-        const ref = escapeXml(id)
-        const artwork = theme.track.replaceAll('href="#track-centerline"', `href="#${ref}"`)
-        return `<defs><path d="${trackPath(model)}" id="${ref}"/></defs><g pointer-events="none">${artwork}</g>`
-    }
-    const style = model.rendering
+    const style = { ...model.rendering, ...theme?.colors }
     const reference = escapeXml(id)
     const use = (color, width, dash = "") =>
         `<use href="#${reference}" stroke="${color}" stroke-width="${width}"${dash ? ` stroke-dasharray="${dash}"` : ""}/>`
@@ -167,7 +94,7 @@ export function renderTrack(model, id = "track-centerline", simpleColor = "#263b
         `<path d="${meshes.map((mesh) => roadSurfacePath(mesh, padding)).join(" ")}" fill="${color}"/>`
     const layers =
         style.mode === "centerline"
-            ? [use(simpleColor, 12)]
+            ? [use(theme?.colors?.centerlineColor ?? simpleColor, 12)]
             : [
                   varying
                       ? surface(style.outlineColor, style.edgeWidth + style.outlineWidth)
@@ -194,11 +121,11 @@ export function renderFinishLine(model, theme) {
     const tangent = outgoing ? outgoing.c : incoming?.d
     const tip = tangent && (tangent.x !== point.x || tangent.y !== point.y) ? tangent : (outgoing?.b ?? incoming?.a)
     const angle = tip ? (Math.atan2(tip.y - point.y, tip.x - point.x) * 180) / Math.PI + (outgoing ? 0 : 180) : 0
-    if (theme?.finish)
-        return `<g data-element="finish-line" transform="translate(${point.x} ${point.y}) rotate(${angle}) scale(${width})" pointer-events="none"><title>Finish line</title>${theme.finish}</g>`
+    const finish = theme?.colors?.finishColor ?? "#ffffff"
+    const outline = theme?.colors?.finishOutlineColor ?? "#15202b"
     const half = width / 2
     const size = Math.max(3, width / 6)
-    return `<g data-element="finish-line" transform="translate(${point.x} ${point.y}) rotate(${angle})" pointer-events="none"><title>Finish line</title><line y1="${-half}" y2="${half}" stroke="#15202b" stroke-width="${size + 2}"/><line y1="${-half}" y2="${half}" stroke="#ffffff" stroke-width="${size}"/>${segment ? `<polyline points="${size},${-size} ${size * 2},0 ${size},${size}" fill="none" stroke="#ffffff" stroke-width="2"/>` : ""}</g>`
+    return `<g data-element="finish-line" transform="translate(${point.x} ${point.y}) rotate(${angle})" pointer-events="none"><title>Finish line</title><line y1="${-half}" y2="${half}" stroke="${outline}" stroke-width="${size + 2}"/><line y1="${-half}" y2="${half}" stroke="${finish}" stroke-width="${size}"/>${segment ? `<polyline points="${size},${-size} ${size * 2},0 ${size},${size}" fill="none" stroke="${finish}" stroke-width="2"/>` : ""}</g>`
 }
 
 // Camera-only updates keep the browser's wheel-gesture target mounted.
@@ -224,6 +151,8 @@ export function updateTrackViewport(svg, camera) {
         background.setAttribute(name, value)
     const origin = svg.querySelector('[data-element="origin-marker"]')
     if (origin) origin.setAttribute("transform", `scale(${1 / scale})`)
+    for (const label of svg.querySelectorAll('[data-element="point-elevation"]'))
+        label.setAttribute("transform", `scale(${1 / scale})`)
     for (const point of svg.querySelectorAll('[data-element="points"] circle:not([data-element="merge-target"])')) {
         point.setAttribute("r", 9 / scale)
         point.setAttribute("stroke-width", 3 / scale)

@@ -251,22 +251,13 @@ change the route or its width. Older blueprints without an ID open with the
 first catalog entry. If `themes` is omitted, the view offers one built-in Default.
 An empty catalog or unknown saved theme ID is an error.
 
-Edit the catalog and its SVG files outside the track editor. A theme requires
-`elements.track` and `elements.finish`, each a full SVG with the SVG namespace.
-Supply inline SVG, or use GAMS `$file` for the path to SVG content.
-The whole catalog or an entry can also come from JSON via `$ref`.
-
-- **Track:** Layer `<use href="#track-centerline">` elements over the generated
-  route. Stroke widths are in blueprint units.
-- **Finish:** Draw at local `(0, 0)`, pointing toward +X. The editor rotates the
-  drawing into the route direction and scales it by road width, so a line from
-  Y = −0.5 to +0.5 spans the road.
-
-Only static groups and shapes are supported; scripts, stylesheets, and remote
-references aren't allowed. Put paint attributes on the shapes or a child group,
-not on the SVG wrapper. Export embeds the theme artwork and generated path in
-`<g id="track-artwork">` so the SVG stands alone. Asset tools can rasterize that
-group without the document background or editor controls.
+Edit palette colors in the project catalog, which can be loaded via GAMS
+`$ref`. Each theme supplies opaque `#RRGGBB` values under `colors`:
+`roadColor`, `edgeColor`, `outlineColor`, `centerlineColor`, `finishColor`,
+and `finishOutlineColor`. The editor generates the same road, markings, and
+finish geometry for every project theme. Export embeds the painted road and
+finish in `<g id="track-artwork">`, which asset tools can rasterize without
+the document background or editor controls.
 
 | Setting | Meaning |
 | --- | --- |
@@ -310,6 +301,7 @@ Older editors that support only version 1 cannot reopen the new files.
 | `segments` | Ordered `{id, from, to, shape, handles, styleId}` records matching route connections |
 | `styles` | Shared `{id, name, roadColor, roadWidth}` definitions with unique IDs and names |
 | `finishPointId` | One point ID (null on an empty track). Select a point and use **Set selected point as finish line**. The first point is the initial finish; deleting the finish moves it along the road. |
+| Point `elevationM` | Metres above the road baseline (0–1000). Select a single point and set **Elevation (m)**. Nonzero heights appear next to points in the editor, not in top-down artwork. An unannotated point is at ground level. |
 | `annotations` | Reserved array for later design stages; empty in newly created V1 blueprints |
 | `rendering` | `mode`, `roadWidth`, `roadColor`, `edgeWidth`, `edgeColor`, `outlineWidth`, `outlineColor`, `centerlineVisible`, `centerlineColor`, `centerlineDash` |
 

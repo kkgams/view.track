@@ -102,6 +102,8 @@ export function validateBlueprint(value) {
         if (!point || typeof point.id !== "string" || !point.id || ids.has(point.id)) fail("point IDs must be unique")
         ids.add(point.id)
         if (!isTrackPositionInBounds(point.x, point.y)) fail("point coordinates")
+        if (Object.hasOwn(point, "elevationM") && (!Number.isFinite(point.elevationM) || point.elevationM < 0 || point.elevationM > 1000))
+            fail("point elevation (0–1000 m)")
     }
     if (!Array.isArray(value.annotations)) fail("annotations")
     if (!Array.isArray(value.styles) || value.styles.length > 256) fail("styles (maximum 256)")

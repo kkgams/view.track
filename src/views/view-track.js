@@ -57,6 +57,9 @@ export class ViewTrack extends HTMLElement {
 </fieldset>
 <fieldset><legend>Blueprint</legend><label>Name <input data-field="name" type="text" maxlength="1000" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
 </fieldset>
+<fieldset><legend>Point</legend>
+<label>Elevation (m) <input data-field="elevationM" type="number" min="0" max="1000" step="any"></label>
+</fieldset>
 <fieldset data-element="segment-inspector"><legend>Segment</legend>
 <label>Selected segment <select data-element="segment-picker" aria-label="Selected segment"></select></label>
 <label>Shape <select data-element="segment-shape"><option value="straight">Straight</option><option value="curve">Curved</option></select></label>
@@ -292,9 +295,7 @@ export class ViewTrack extends HTMLElement {
 
     async initializeThemes(source, signal) {
         try {
-            const themes = await loadTrackThemes(this.viewConfig?.config ?? {}, async (path) =>
-                unwrap(await runtime.invoke("fs/fs::read-text", path)),
-            )
+            const themes = loadTrackThemes(this.viewConfig?.config ?? {})
             if (signal.aborted) return
             this.themes = themes
             this.themePicker.innerHTML = [...themes]
@@ -330,7 +331,11 @@ export class ViewTrack extends HTMLElement {
         const next = structuredClone(this.history.model)
         const key = field.dataset.field
         if (key === "name") next.name = field.value
-        else {
+        else if (key === "elevationM") {
+            if (this.selected.size !== 1) return
+            next.points.find((point) => this.selected.has(point.id)).elevationM =
+                field.value === "" ? NaN : Number(field.value)
+        } else {
             next.settings[key] =
                 field.type === "checkbox"
                     ? field.checked
@@ -599,9 +604,12 @@ export class ViewTrack extends HTMLElement {
         this.themePicker.disabled = this.busy
         this.updateStyleControls(model)
         this.updateSegmentControls(model)
+        const point = this.selected.size === 1 ? model.points.find(({id}) => this.selected.has(id)) : undefined
         for (const field of this.fields) {
-            field.disabled = this.busy || this.preview
-            const value = field.dataset.field === "name" ? model.name : model.settings[field.dataset.field]
+            const key = field.dataset.field
+            field.disabled = this.busy || this.preview || (key === "elevationM" && !point)
+            const value = key === "elevationM" ? (point ? point.elevationM ?? 0 : "") :
+                key === "name" ? model.name : model.settings[key]
             // Camera/resize renders must not overwrite an inspector edit awaiting change/blur.
             if (field === document.activeElement && !this.busy) continue
             if (field.type === "checkbox") field.checked = value
@@ -686,6 +694,23 @@ ${
                 }))
                     circle.setAttribute(name, value)
                 layer.append(circle)
+                if (point.elevationM > 0) {
+                    const label = document.createElementNS(SVG_NS, "g")
+                    label.setAttribute("transform", `translate(${point.x} ${point.y})`)
+                    label.setAttribute("pointer-events", "none")
+                    const text = document.createElementNS(SVG_NS, "text")
+                    text.setAttribute("data-element", "point-elevation")
+                    text.setAttribute("x", "12")
+                    text.setAttribute("y", "-8")
+                    text.setAttribute("font-size", "12")
+                    text.setAttribute("fill", "#ffffff")
+                    text.setAttribute("stroke", "#121c28")
+                    text.setAttribute("stroke-width", "3")
+                    text.setAttribute("paint-order", "stroke")
+                    text.textContent = `${point.elevationM} m`
+                    label.append(text)
+                    layer.append(label)
+                }
                 if (this.drag && this.drag.mergeTarget === point.id) {
                     const ring = document.createElementNS(SVG_NS, "circle")
                     for (const [name, value] of Object.entries({
