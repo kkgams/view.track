@@ -81,6 +81,8 @@ test('multiple editable branches share anchors without duplicating selectable wa
     const trimmed = deleteTrackGraphWaypoints(edited, new Set([3, 6]))
     assert.deepEqual(trimmed.branches.map(branch => branch.points.length), [2, 2])
     assert.deepEqual(importTrackLine(JSON.stringify(edited)), edited)
+    const shortcut = { ...edited, branches: [{ ...edited.branches[0], kind: 'shortcut' }] }
+    assert.deepEqual(importTrackLine(JSON.stringify(shortcut)), shortcut)
     const { branches, ...legacy } = graph
     assert.deepEqual(importTrackLine(JSON.stringify({ ...legacy, branch: branches[0] })).branches, [branches[0]])
 })

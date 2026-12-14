@@ -41,16 +41,12 @@ The local `gams.json` pins filesystem/layout plugins v0.2.0, six UI Services
 v0.2.0, `view.files` v1.0.0 and `theme.gams` v1.0.2. File chooser Views select
 their entries from the existing `view.files-1.0.0.zip` release. The editor uses
 `fs/fs::read-text`, `fs/fs::write-text` and `ui.popup.open`, and registers through
-the Host's `/util/view-plugin.js`. Use `data-source` for the initial road SVG and
-`data-line-source` for an optional driving line to load alongside it:
+the Host's `/util/view-plugin.js`. Use `data-source` to open a project-relative
+SVG. The **Track**, **Lines**, and **CP** tabs all read from the same document:
 
 ```html
-<view-track data-source="tracks/loop/blueprint.svg"
-            data-line-source="tracks/loop/rival.track-line.json" />
+<view-track data-source="tracks/loop/blueprint.svg" />
 ```
-
-Paths are relative to the GAMS project. Open the **Lines** tab to edit the
-loaded line. Use `data-cp-source` to preload a checkpoint file for the **CP** tab.
 Host-dispatched open, save, saveAs, undo, redo, deleteSelected, clearSelection,
 zoomIn, zoomOut and zoomFit actions share the toolbar's operation guard. The
 standard tool_1 and tool_2 actions activate Select and Add/Edit, respectively.
@@ -307,10 +303,11 @@ when one waypoint is selected. Or choose **Add waypoint** in the header (**2**)
 and click any segment on the main line or a branch. Switch back to **Select**
 (**1**) to drag points. Use the header's **Delete selected waypoints**
 button or press **Backspace** to remove the selection. A closed line must keep at
-least three waypoints and an open line at least two. Undo and redo affect only
-the line in this mode. Use the toolbar **Save line** to update the
-file or **Save line as** to keep the input untouched. Lines are not written to
-the road SVG and are hidden in artwork preview.
+least three waypoints and an open line at least two. Undo and redo follow one
+history across all tabs. **Save** and **Save as** write the entire SVG. Importing
+a line puts it in the document’s `drivingGraph` metadata; the original JSON is
+not modified. Lines are hidden in artwork preview and are not painted into the
+exported SVG.
 
 ```json
 {
@@ -347,7 +344,9 @@ in the header. A junction can be deleted only if no attached branch remains.
 The v1 JSON can include a `branches` array with up to 16 entries, for example:
 `[{"kind":"pass","fork":"waypoint-a","merge":"waypoint-b","points":[{"x":170,"y":50}]}]`.
 Fork and merge reference unique `id` strings on main waypoints in travel
-order. Each branch lists only its interior points. Earlier files with a
+order. Each branch lists only its interior points. Files can also contain
+`"kind":"shortcut"` branches; the editor can edit them without changing their
+kind. Earlier files with a
 single `branch` object are promoted to the array on import. The editor saves
 drafts without game-specific checks; the consuming game validates them.
 
@@ -360,16 +359,12 @@ end if nothing is selected. To insert after CP 3, switch to **Select** (**1**),
 click CP 3, then switch to **Add checkpoint** (**2**) and place the new circle.
 In Select, you can also drag a circle's center. Use the sidebar to edit the radius and center height or to move the
 selected checkpoint earlier or later in the numbered order. **Backspace**
-deletes the selection. Save and undo are separate from Track and Lines.
+deletes the selection. Save and undo apply to the same SVG used by Track and Lines.
 
-Checkpoints save as a separate `*.track-cp.json` file:
+SVG metadata stores checkpoints under `checkpoints`:
 
 ```json
-{
-  "format": "gams.track-checkpoints",
-  "version": 1,
-  "checkpoints": [{ "x": 40, "y": -35, "heightM": 0.4, "radius": 36 }]
-}
+[{ "x": 40, "y": -35, "heightM": 0.4, "radius": 36 }]
 ```
 
 The order in the array is the driving order. The center's `x` and `y` and

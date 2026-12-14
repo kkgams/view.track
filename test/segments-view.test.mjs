@@ -9,11 +9,17 @@ import * as svg from '../src/svg.mjs'
 const { renderFinishLine } = svg
 const lineFixture = { format: 'gams.track-line', version: 1, name: 'Initial line', closed: false,
     points: [{ x: 1, y: 2 }, { x: 3, y: 4 }] }
-const cpFixture = { format: 'gams.track-checkpoints', version: 1,
-    checkpoints: [{ x: 5, y: 6, heightM: .4, radius: 25 }] }
+const checkpointsFixture = [{ x: 5, y: 6, heightM: .4, radius: 25 }]
+const files = new Map()
+// The fixture substitutes only the browser XML parser and GAMS filesystem.
+class BlueprintFixtureParser {
+    parseFromString(source) {
+        const textContent = source.match(/<metadata id="gams-track-blueprint">([^<]+)<\/metadata>/)[1].replaceAll('&quot;', '"')
+        return { querySelector() { return null }, documentElement: { localName: 'svg', namespaceURI: svg.SVG_NS,
+            children: [{ localName: 'metadata', namespaceURI: svg.SVG_NS, id: 'gams-track-blueprint', textContent }] } }
+    }
+}
 
-// Unit-test controller transitions without mounting a DOM or substituting Host APIs.
-// Rendering and coordinate transforms are separate browser concerns.
 let ViewTrack
 class ToolbarElement extends EventTarget {
     dataset = {}
@@ -26,12 +32,13 @@ const source = readFileSync(new URL('../src/views/view-track.js', import.meta.ur
     .replace(/^import .*$/gm, '').replace('export class ViewTrack', 'class ViewTrack')
 vm.runInNewContext(source, {
     ...model, ...geometry, ...interaction, ...svg, structuredClone, crypto,
+    importBlueprint: text => svg.importBlueprint(text, BlueprintFixtureParser),
     unwrap: value => value,
-    runtime: { invoke(method, path) {
+    runtime: { invoke(method, path, text) {
+        if (method === 'fs/fs::write-text') return files.set(path, text)
         assert.equal(method, 'fs/fs::read-text')
-        if (path === 'tracks/race.track-cp.json') return JSON.stringify(cpFixture)
-        assert.equal(path, 'tracks/rival.track-line.json')
-        return JSON.stringify(lineFixture)
+        assert.ok(files.has(path), 'unexpected read of ' + path)
+        return files.get(path)
     } },
     HTMLElement: class {}, customElements: { define: (tag, constructor) => { if (tag === 'view-track') ViewTrack = constructor } },
     document: { createElement: () => new ToolbarElement() },
@@ -45,7 +52,8 @@ function editor() {
     model.syncTrackSegments(value)
     const view = Object.create(ViewTrack.prototype)
     Object.assign(view, {
-        history: new model.TrackHistory(value, { path: '', saved: JSON.stringify(value) }),
+        history: new model.TrackHistory(value, { path: '', saved: JSON.stringify(value) }, svg.validateTrackDocument),
+        lineSelection: new Set(), cpSelected: -1,
         selected: new Set(), selectedSegment: null, selectedStyle: null, drag: null, busy: false, preview: false,
         tool: 'select', spacePressed: false, renders: 0, styleWidth: { value: '24' },
         render() { this.renders++ }, screenScale() { return 1 },
@@ -63,46 +71,46 @@ function pointer(x, y, attributes = {}, extra = {}) {
         preventDefault() {}, target: { getAttribute(name) { return attributes[name] ?? null } }, ...extra }
 }
 
-test('startup loads configured lines and checkpoints against the opened blueprint without a picker', async () => {
+test('one SVG opens and saves roads, lines and checkpoints from the CP tab', async () => {
     const view = editor()
     Object.assign(view, {
-        lineSelection: new Set(), themePicker: {}, resizeObserver: { observe() {} }, updateControls() {},
-        async open(path) { this.path = path },
-        choose() { assert.fail('startup must not show a file chooser') },
+        themePicker: {}, resizeObserver: { observe() {} }, updateControls() {}, setAttribute() {},
+        choose() { assert.fail('startup and saving must not show a file chooser') },
     })
-    const blueprint = 'tracks/blueprint.svg'
-    const line = 'tracks/rival.track-line.json'
-    const signal = new AbortController().signal
-    await view.initializeThemes(blueprint, line, signal, 'tracks/race.track-cp.json')
-    assert.equal(view.cpDocument.path, blueprint)
-    assert.equal(JSON.stringify(view.cpDocument.history.model), JSON.stringify(cpFixture))
-    assert.equal(view.lineDocument.path, blueprint)
-    assert.equal(view.lineDocument.file, line)
-    assert.equal(JSON.stringify(view.lineDocument.history.model), JSON.stringify(lineFixture))
-    const document = view.lineDocument
-    document.history.commit({ ...lineFixture, name: 'Edited' })
-    await view.initializeThemes(blueprint, line, signal)
-    assert.equal(view.lineDocument, document)
-    assert.equal(view.lineDocument.history.model.name, 'Edited')
+    const path = 'tracks/blueprint.svg'
+    const original = { ...view.history.model, drivingGraph: lineFixture, checkpoints: checkpointsFixture }
+    files.set(path, svg.exportBlueprint(original))
+    await view.initializeThemes(path, new AbortController().signal)
+    assert.equal(view.path, path)
+    assert.deepEqual(view.activeCheckpoints, checkpointsFixture)
+    assert.deepEqual(view.activeGraph, lineFixture)
+    view.mode = 'lines'
+    view.commitGraph({ ...view.activeGraph, name: 'Edited line' })
+    view.mode = 'cp'
+    view.commitCheckpoints([{ ...checkpointsFixture[0], radius: 30 }])
+    await view.save()
+    const saved = svg.importBlueprint(files.get(path), BlueprintFixtureParser)
+    assert.equal(saved.checkpoints[0].radius, 30)
+    assert.deepEqual(saved.drivingGraph, { ...lineFixture, name: 'Edited line' })
+    assert.deepEqual(saved.points, original.points)
+    const artwork = blueprint => svg.exportBlueprint(blueprint).split('<g id="track-artwork">')[1]
+    assert.equal(artwork(original), artwork(saved))
 })
 
 test('add waypoint tool inserts on a driving line and uses line undo', () => {
     const view = editor()
     const line = { ...lineFixture, points: [{ x: 0, y: 0 }, { x: 40, y: 0 }] }
-    const history = new model.TrackHistory(line, null, svg.validateTrackLine)
-    Object.assign(view, {
-        mode: 'lines', lineTool: 'select', lineSelection: new Set(),
-        lineOverlay: { path: view.path, history },
-    })
+    view.commitGraph(line)
+    Object.assign(view, { mode: 'lines', lineTool: 'select' })
     const road = view.history.model
     assert.equal(view.setTool('draw'), true)
     view.pointerDown(pointer(10, 4))
-    assert.equal(history.model.points.length, 3)
-    assert.equal(history.model.points[1].x, 10)
-    assert.equal(history.model.points[1].y, 0)
+    assert.equal(view.activeGraph.points.length, 3)
+    assert.equal(view.activeGraph.points[1].x, 10)
+    assert.equal(view.activeGraph.points[1].y, 0)
     assert.equal(view.linePoint, 1)
     view.undo()
-    assert.equal(history.model, line)
+    assert.deepEqual(view.activeGraph, line)
     assert.equal(view.history.model, road)
 })
 
@@ -120,7 +128,7 @@ test('draws, moves, reorders and deletes checkpoint circles without editing the 
     view.pointerUp(pointer(190, 100))
     assert.equal(view.activeCheckpoints.length, 2)
     view.reorderCheckpoint(-1)
-    assert.equal(view.activeCheckpoints[1], first)
+    assert.deepEqual(view.activeCheckpoints[1], first)
     view.setTool('select')
     view.pointerDown(pointer(100, 100, { 'data-cp': '1' }))
     view.pointerUp(pointer(110, 115))
@@ -130,15 +138,13 @@ test('draws, moves, reorders and deletes checkpoint circles without editing the 
     assert.equal(view.activeCheckpoints.length, 1)
     view.undo()
     assert.equal(view.activeCheckpoints.length, 2)
-    assert.equal(view.history.model, road)
+    assert.deepEqual(view.history.model.points, road.points)
 })
 
 test('new checkpoints insert after the selected one and otherwise append', () => {
     const view = editor()
     Object.assign(view, { mode: 'cp', cpTool: 'select', cpSelected: -1 })
-    view.setCheckpointDocument({ format: 'gams.track-checkpoints', version: 1,
-        checkpoints: [10, 20, 30, 50].map(x => ({ x, y: 0, heightM: x === 30 ? 2 : 0, radius: 4 })),
-    }, '')
+    view.commitCheckpoints([10, 20, 30, 50].map(x => ({ x, y: 0, heightM: x === 30 ? 2 : 0, radius: 4 })))
     view.pointerDown(pointer(30, 0, { 'data-cp': '2' }))
     view.pointerUp(pointer(30, 0))
     view.setTool('draw')

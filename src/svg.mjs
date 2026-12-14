@@ -13,7 +13,7 @@ export function importTrackLine(source) {
     if (source.length > 2 * 1024 * 1024) throw new Error("Track line exceeds 2 MiB")
     const line = JSON.parse(source)
     if (line && Object.hasOwn(line, "branch")) {
-        if (Object.hasOwn(line, "branches")) throw new Error("Use only one passing branch field")
+        if (Object.hasOwn(line, "branches")) throw new Error("Use only one branch field")
         const { branch, ...rest } = line
         return validateTrackLine({ ...rest, branches: [branch] })
     }
@@ -27,6 +27,7 @@ export function validateTrackLine(line) {
         typeof line.closed !== "boolean" || !Array.isArray(line.points) ||
         line.points.length < (line.closed ? 3 : 2) || line.points.length > 10000)
         throw new Error("Invalid track line name, closure, or point count")
+    if (Object.hasOwn(line, "branch")) throw new Error("Track line branches must be an array")
     const ids = new Map()
     line.points.forEach((point, index) => {
         validateLinePoint(point, `line point ${index + 1}`)
@@ -37,9 +38,9 @@ export function validateTrackLine(line) {
     })
     if (Object.hasOwn(line, "branches")) {
         if (!Array.isArray(line.branches) || line.branches.length > 16)
-            throw new Error("Expected an array of up to 16 passing branches")
+            throw new Error("Expected an array of up to 16 branches")
         for (const [index, branch] of line.branches.entries()) {
-            if (!line.closed || branch?.kind !== "pass" || !ids.has(branch.fork) || !ids.has(branch.merge) ||
+            if (!line.closed || !["pass", "shortcut"].includes(branch?.kind) || !ids.has(branch.fork) || !ids.has(branch.merge) ||
                 ids.get(branch.fork) >= ids.get(branch.merge) || !Array.isArray(branch.points) ||
                 branch.points.length < 1 || branch.points.length > 256)
                 throw new Error(`Branch ${index + 1}: expected ordered fork and merge IDs and 1–256 interior points`)
@@ -179,10 +180,12 @@ export function renderTrackLine(line, color = "#ffcf66") {
 </g>`
 }
 
-export function validateTrackCheckpoints(value) {
-    if (value?.format !== "gams.track-checkpoints" || value.version !== 1 ||
-        !Array.isArray(value.checkpoints) || value.checkpoints.length > 64)
-        throw new Error("Expected a version 1 gams.track-checkpoints file with up to 64 checkpoints")
+export function validateTrackDocument(model) {
+    const value = validateBlueprint(model)
+    if (Object.hasOwn(value, "drivingGraph")) validateTrackLine(value.drivingGraph)
+    if (!Object.hasOwn(value, "checkpoints")) return value
+    if (!Array.isArray(value.checkpoints) || value.checkpoints.length > 64)
+        throw new Error("Expected an ordered array of up to 64 checkpoints")
     value.checkpoints.forEach((cp, index) => {
         if (!cp || !isTrackPositionInBounds(cp.x, cp.y) || !Number.isFinite(cp.heightM) ||
             Math.abs(cp.heightM) > 10000 || !Number.isFinite(cp.radius) || cp.radius <= 0 || cp.radius > 100000)
@@ -359,7 +362,7 @@ export function updateTrackViewport(svg, camera) {
 }
 
 export function exportBlueprint(model, theme) {
-    const checked = validateBlueprint(model)
+    const checked = validateTrackDocument(model)
     const metadata = JSON.stringify(checked).replace(
         /[\u007f-\uffff]/g,
         (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
@@ -400,5 +403,5 @@ export function importBlueprint(source, Parser = DOMParser) {
     )
     if (metadata.length !== 1) throw new Error("SVG must contain exactly one gams-track-blueprint metadata element")
     // Never mount imported SVG: only the validated model is used to render.
-    return validateBlueprint(JSON.parse(metadata[0].textContent))
+    return validateTrackDocument(JSON.parse(metadata[0].textContent))
 }
