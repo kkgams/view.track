@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { createBlueprint, syncTrackSegments, TrackHistory } from '../src/model.mjs'
 import { trackPath, trackRoadMesh } from '../src/geometry.mjs'
 import { moveTrackLineSelection } from '../src/interaction.mjs'
-import { SVG_NS, canDeleteTrackLineWaypoints, createPassingBranch, escapeXml, exportBlueprint, importTrackLine, insertTrackLinePoint, mapTrackLineRoutes, passingBranchView, renderTrackLine, trackLineWaypointRoute, trackLineWaypoints, trackLineWithPoint, validateTrackLine } from '../src/svg.mjs'
+import { SVG_NS, createPassingBranch, deleteTrackGraphWaypoints, escapeXml, exportBlueprint, importTrackLine, insertTrackGraphWaypoint, insertTrackLinePoint, mapTrackLineRoutes, passingBranchView, renderTrackLine, trackLineWaypointRoute, trackLineWaypoints, trackLineWithPoint, validateTrackLine } from '../src/svg.mjs'
 
 const line = {
     format: 'gams.track-line', version: 1, name: 'Outside approach', closed: false,
@@ -72,12 +72,46 @@ test('multiple editable branches share anchors without duplicating selectable wa
         assert.strictEqual(path.points[0], edited.points[0])
         assert.equal(path.points[1].x, graph.branches[i].points[0].x + 1)
     }
-    assert.equal(canDeleteTrackLineWaypoints(edited, new Set([0])), false)
-    assert.equal(canDeleteTrackLineWaypoints(edited, new Set([3, 4, 5])), false)
-    assert.equal(canDeleteTrackLineWaypoints(edited, new Set([3, 6])), true)
+    const history = new TrackHistory(edited, null, validateTrackLine)
+    assert.ok(history.commit(deleteTrackGraphWaypoints(edited, new Set([3, 4, 5]))))
+    assert.deepEqual(history.model.branches, [edited.branches[1]])
+    assert.deepEqual(history.model.points, edited.points)
+    assert.ok(history.undo())
+    assert.deepEqual(history.model, edited)
+    const trimmed = deleteTrackGraphWaypoints(edited, new Set([3, 6]))
+    assert.deepEqual(trimmed.branches.map(branch => branch.points.length), [2, 2])
     assert.deepEqual(importTrackLine(JSON.stringify(edited)), edited)
     const { branches, ...legacy } = graph
     assert.deepEqual(importTrackLine(JSON.stringify({ ...legacy, branch: branches[0] })).branches, [branches[0]])
+})
+
+test('deleting a shared junction requires deleting every attached branch in the same or earlier edit', () => {
+    const main = { ...line, closed: true, points: [...line.points, { x: 7, y: -4 }, { x: 0, y: -6 }] }
+    const graph = createPassingBranch(createPassingBranch(main, 0, 2), 0, 3)
+    assert.equal(deleteTrackGraphWaypoints(graph, new Set([0, 4, 5, 6])), graph)
+    const deleted = deleteTrackGraphWaypoints(graph, new Set([0, 4, 5, 6, 7, 8, 9]))
+    assert.deepEqual(deleted.points, graph.points.slice(1))
+    assert.deepEqual(deleted.branches, [])
+    assert.doesNotThrow(() => validateTrackLine(deleted))
+})
+
+test('adding a waypoint projects onto either route and interpolates its samples', () => {
+    const main = { ...line, closed: true, points: [
+        { id: 'fork', x: 0, y: 0, heightM: 0, speedMps: 4 },
+        { id: 'merge', x: 10, y: 0, heightM: 2, speedMps: 8 },
+        { x: 10, y: -10 },
+    ] }
+    const graph = { ...main, branches: [{ kind: 'pass', fork: 'fork', merge: 'merge',
+        points: [{ x: 5, y: 5, heightM: 0, speedMps: 6 }] }] }
+    const onMain = insertTrackGraphWaypoint(graph, { x: 5, y: .25 }, .5)
+    assert.equal(onMain.selected, 1)
+    assert.deepEqual(onMain.graph.points[1], { x: 5, y: 0, heightM: 1, speedMps: 6 })
+    assert.deepEqual(onMain.graph.branches, graph.branches)
+    const onBranch = insertTrackGraphWaypoint(graph, { x: 2.5, y: 2.5 }, .5)
+    assert.equal(onBranch.selected, 3)
+    assert.deepEqual(onBranch.graph.branches[0].points[0], { x: 2.5, y: 2.5, heightM: 0, speedMps: 5 })
+    assert.deepEqual(onBranch.graph.points, graph.points)
+    assert.equal(insertTrackGraphWaypoint(graph, { x: -5, y: 5 }, .5), null)
 })
 
 // Serialization only; actual XML parsing belongs to browser integration tests.

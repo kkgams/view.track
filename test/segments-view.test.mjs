@@ -9,6 +9,8 @@ import * as svg from '../src/svg.mjs'
 const { renderFinishLine } = svg
 const lineFixture = { format: 'gams.track-line', version: 1, name: 'Initial line', closed: false,
     points: [{ x: 1, y: 2 }, { x: 3, y: 4 }] }
+const cpFixture = { format: 'gams.track-checkpoints', version: 1,
+    checkpoints: [{ x: 5, y: 6, heightM: .4, radius: 25 }] }
 
 // Unit-test controller transitions without mounting a DOM or substituting Host APIs.
 // Rendering and coordinate transforms are separate browser concerns.
@@ -27,6 +29,7 @@ vm.runInNewContext(source, {
     unwrap: value => value,
     runtime: { invoke(method, path) {
         assert.equal(method, 'fs/fs::read-text')
+        if (path === 'tracks/race.track-cp.json') return JSON.stringify(cpFixture)
         assert.equal(path, 'tracks/rival.track-line.json')
         return JSON.stringify(lineFixture)
     } },
@@ -60,7 +63,7 @@ function pointer(x, y, attributes = {}, extra = {}) {
         preventDefault() {}, target: { getAttribute(name) { return attributes[name] ?? null } }, ...extra }
 }
 
-test('startup loads a configured line against the opened blueprint without a picker', async () => {
+test('startup loads configured lines and checkpoints against the opened blueprint without a picker', async () => {
     const view = editor()
     Object.assign(view, {
         lineSelection: new Set(), themePicker: {}, resizeObserver: { observe() {} }, updateControls() {},
@@ -70,7 +73,9 @@ test('startup loads a configured line against the opened blueprint without a pic
     const blueprint = 'tracks/blueprint.svg'
     const line = 'tracks/rival.track-line.json'
     const signal = new AbortController().signal
-    await view.initializeThemes(blueprint, line, signal)
+    await view.initializeThemes(blueprint, line, signal, 'tracks/race.track-cp.json')
+    assert.equal(view.cpDocument.path, blueprint)
+    assert.equal(JSON.stringify(view.cpDocument.history.model), JSON.stringify(cpFixture))
     assert.equal(view.lineDocument.path, blueprint)
     assert.equal(view.lineDocument.file, line)
     assert.equal(JSON.stringify(view.lineDocument.history.model), JSON.stringify(lineFixture))
@@ -79,6 +84,73 @@ test('startup loads a configured line against the opened blueprint without a pic
     await view.initializeThemes(blueprint, line, signal)
     assert.equal(view.lineDocument, document)
     assert.equal(view.lineDocument.history.model.name, 'Edited')
+})
+
+test('add waypoint tool inserts on a driving line and uses line undo', () => {
+    const view = editor()
+    const line = { ...lineFixture, points: [{ x: 0, y: 0 }, { x: 40, y: 0 }] }
+    const history = new model.TrackHistory(line, null, svg.validateTrackLine)
+    Object.assign(view, {
+        mode: 'lines', lineTool: 'select', lineSelection: new Set(),
+        lineOverlay: { path: view.path, history },
+    })
+    const road = view.history.model
+    assert.equal(view.setTool('draw'), true)
+    view.pointerDown(pointer(10, 4))
+    assert.equal(history.model.points.length, 3)
+    assert.equal(history.model.points[1].x, 10)
+    assert.equal(history.model.points[1].y, 0)
+    assert.equal(view.linePoint, 1)
+    view.undo()
+    assert.equal(history.model, line)
+    assert.equal(view.history.model, road)
+})
+
+test('draws, moves, reorders and deletes checkpoint circles without editing the road', () => {
+    const view = editor()
+    Object.assign(view, { mode: 'cp', cpTool: 'draw', cpSelected: -1 })
+    const road = view.history.model
+    view.pointerDown(pointer(100, 100))
+    view.pointerMove(pointer(130, 140))
+    view.pointerUp(pointer(130, 140))
+    const first = view.activeCheckpoints[0]
+    assert.equal(first.radius, 50)
+    assert.equal(first.x, 100)
+    view.pointerDown(pointer(180, 100))
+    view.pointerUp(pointer(190, 100))
+    assert.equal(view.activeCheckpoints.length, 2)
+    view.reorderCheckpoint(-1)
+    assert.equal(view.activeCheckpoints[1], first)
+    view.setTool('select')
+    view.pointerDown(pointer(100, 100, { 'data-cp': '1' }))
+    view.pointerUp(pointer(110, 115))
+    assert.equal(view.activeCheckpoints[1].x, 110)
+    assert.equal(view.activeCheckpoints[1].radius, 50)
+    view.deleteSelected()
+    assert.equal(view.activeCheckpoints.length, 1)
+    view.undo()
+    assert.equal(view.activeCheckpoints.length, 2)
+    assert.equal(view.history.model, road)
+})
+
+test('new checkpoints insert after the selected one and otherwise append', () => {
+    const view = editor()
+    Object.assign(view, { mode: 'cp', cpTool: 'select', cpSelected: -1 })
+    view.setCheckpointDocument({ format: 'gams.track-checkpoints', version: 1,
+        checkpoints: [10, 20, 30, 50].map(x => ({ x, y: 0, heightM: x === 30 ? 2 : 0, radius: 4 })),
+    }, '')
+    view.pointerDown(pointer(30, 0, { 'data-cp': '2' }))
+    view.pointerUp(pointer(30, 0))
+    view.setTool('draw')
+    view.pointerDown(pointer(40, 0))
+    view.pointerUp(pointer(40, 0))
+    assert.equal(view.activeCheckpoints.map(cp => cp.x).join(','), '10,20,30,40,50')
+    assert.equal(view.cpSelected, 3)
+    assert.equal(view.activeCheckpoints[3].heightM, 2)
+    view.clearSelection()
+    view.pointerDown(pointer(60, 0))
+    view.pointerUp(pointer(60, 0))
+    assert.equal(view.activeCheckpoints.map(cp => cp.x).join(','), '10,20,30,40,50,60')
 })
 
 test('clicking the finish flag moves the rendered marker and is undoable', async () => {

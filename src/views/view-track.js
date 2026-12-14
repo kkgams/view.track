@@ -13,6 +13,10 @@ export class ViewTrack extends HTMLElement {
         this.mode = "track"
         this.lineOverlay = null
         this.lineSelection = new Set()
+        this.lineTool = "select"
+        this.cpOverlay = null
+        this.cpSelected = -1
+        this.cpTool = "draw"
         this.tool = "draw"
         this.spacePressed = false
         this.camera = { x: 0, y: 0, width: model.viewport.width, height: model.viewport.height }
@@ -45,19 +49,29 @@ export class ViewTrack extends HTMLElement {
     connectedCallback() {
         const initialSource = this.getAttribute("data-source")
         const lineSource = this.getAttribute("data-line-source")
+        const cpSource = this.getAttribute("data-cp-source")
         this.style.display = "contents"
         this.abort = new AbortController()
         this.innerHTML = `<svg xmlns="${SVG_NS}" width="100%" height="100%" viewBox="0 0 1200 800" tabindex="0" role="img" aria-label="Track editor. Add points on or outside the road, connect ends, or select points and segments. Shift-click extends selection. Hold Space to pan."></svg>
 <aside><div role="tablist" aria-label="Track editor mode">
 <button type="button" role="tab" data-mode="track" id="${this.centerlineId}-tab-track" aria-controls="${this.centerlineId}-panel-track" aria-selected="true">Track</button>
-<button type="button" role="tab" data-mode="lines" id="${this.centerlineId}-tab-lines" aria-controls="${this.centerlineId}-panel-lines" aria-selected="false" tabindex="-1">Driving lines</button>
+<button type="button" role="tab" data-mode="lines" id="${this.centerlineId}-tab-lines" aria-controls="${this.centerlineId}-panel-lines" aria-selected="false" tabindex="-1">Lines</button>
+<button type="button" role="tab" data-mode="cp" id="${this.centerlineId}-tab-cp" aria-controls="${this.centerlineId}-panel-cp" aria-selected="false" tabindex="-1">CP</button>
 </div>
+<div role="tabpanel" id="${this.centerlineId}-panel-cp" aria-labelledby="${this.centerlineId}-tab-cp" data-element="cp-controls" hidden>
+<p data-element="cp-name"></p>
+<fieldset data-element="cp-point-controls" disabled><legend>Checkpoint</legend>
+<label>Height (m) <input data-cp-field="heightM" type="number" step="any" min="-10000" max="10000" required></label>
+<label>Radius (map units) <input data-cp-field="radius" type="number" step="any" min="0" max="100000" required></label>
+<p data-element="cp-radius-metres" hidden></p>
+<button type="button" data-element="cp-earlier">Move earlier</button>
+<button type="button" data-element="cp-later">Move later</button>
+</fieldset></div>
 <div role="tabpanel" id="${this.centerlineId}-panel-lines" aria-labelledby="${this.centerlineId}-tab-lines" data-element="line-controls" hidden>
 <p data-element="line-name"></p>
 <fieldset><legend>Passing branches</legend>
 <button type="button" data-element="create-branch">Create passing branch</button>
-<button type="button" data-element="remove-branch">Remove selected branch</button>
-<p>Select two main-line waypoints to create a branch, or select its interior waypoints to remove it.</p>
+<p>Select two main-line waypoints to create a branch. Delete all of a branch’s interior waypoints to remove it.</p>
 </fieldset><fieldset data-element="line-point-controls" disabled><legend>Waypoint</legend>
 <label>X <input data-line-field="x" type="number" step="any" min="-100000" max="100000" required></label>
 <label>Y <input data-line-field="y" type="number" step="any" min="-100000" max="100000" required></label>
@@ -102,10 +116,19 @@ export class ViewTrack extends HTMLElement {
         this.modeTabs = [...this.querySelectorAll('[role="tab"]')]
         this.trackControls = element("track-controls")
         this.lineControls = element("line-controls")
+        this.cpControls = element("cp-controls")
+        this.cpPointControls = element("cp-point-controls")
+        this.cpName = element("cp-name")
+        this.cpRadiusMetres = element("cp-radius-metres")
+        this.cpEarlier = element("cp-earlier")
+        this.cpLater = element("cp-later")
+        this.cpFields = [...this.querySelectorAll("[data-cp-field]")]
+        for (const field of this.cpFields) listenControl(field, "change", () => this.changeCheckpoint(field))
+        listenControl(this.cpEarlier, "click", () => this.reorderCheckpoint(-1))
+        listenControl(this.cpLater, "click", () => this.reorderCheckpoint(1))
         this.linePointControls = element("line-point-controls")
         this.lineName = element("line-name")
         this.createBranchButton = element("create-branch")
-        this.removeBranchButton = element("remove-branch")
         this.insertLinePointButton = element("insert-line-point")
         this.lineFields = [...this.querySelectorAll("[data-line-field]")]
         for (const [index, tab] of this.modeTabs.entries()) {
@@ -113,13 +136,14 @@ export class ViewTrack extends HTMLElement {
             listenControl(tab, "keydown", (event) => {
                 if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return
                 event.preventDefault()
-                const next = this.modeTabs[event.key === "Home" ? 0 : event.key === "End" ? 1 : 1 - index]
+                const count = this.modeTabs.length
+                const next = this.modeTabs[event.key === "Home" ? 0 : event.key === "End" ? count - 1 :
+                    (index + (event.key === "ArrowLeft" ? count - 1 : 1)) % count]
                 this.setMode(next.dataset.mode)
                 next.focus()
             })
         }
         listenControl(this.createBranchButton, "click", () => this.createBranch())
-        listenControl(this.removeBranchButton, "click", () => this.removeBranch())
         listenControl(this.insertLinePointButton, "click", () => this.insertLinePoint())
         for (const field of this.lineFields) listenControl(field, "change", () => this.changeLinePoint(field))
         this.fields = [...this.querySelectorAll("[data-field]")]
@@ -206,12 +230,12 @@ export class ViewTrack extends HTMLElement {
         ]) {
             methods[method] = async (input) => viewOk(await this.perform(() => this[method](input)))
         }
-        for (const [index, tool] of ["draw", "select"].entries())
+        for (const [index, tool] of ["select", "draw"].entries())
             methods[`tool_${index + 1}`] = () => viewOk(this.setTool(tool))
         registerViewPlugin(this, methods)
         const source = this.getAttribute("data-source") || initialSource
         this.busy = true
-        void this.initializeThemes(source, lineSource, this.abort.signal)
+        void this.initializeThemes(source, lineSource, this.abort.signal, cpSource)
     }
 
     disconnectedCallback() {
@@ -228,20 +252,21 @@ export class ViewTrack extends HTMLElement {
             [
                 "file-actions",
                 [
-                    ["open", "Open SVG", "folder_open", null, "track"],
-                    ["openLine", "Import line…", "folder_open", null, "lines"],
+                    ["open", "Open SVG", "folder_open", "track"],
+                    ["openLine", "Import line…", "folder_open", "lines"],
+                    ["openCheckpoints", "Open checkpoints", "folder_open", "cp"],
                     ["save", "Save", "save"],
                     ["saveAs", "Save as", "save_as"],
-                    ["download", "Download SVG", "download", null, "track"],
+                    ["download", "Download SVG", "download", "track"],
                 ],
             ],
             [
                 "tool-actions",
                 [
-                    ["select", "Select points or segments", "select_all", "V"],
-                    ["draw", "Add point", "edit", "D", "track"],
-                    ["splitSelected", "Split road at selected point", "content_cut", null, "track"],
-                    ["setSelectedFinish", "Set selected point as finish line", "flag", null, "track"],
+                    ["select", "Select points or segments", "select_all"],
+                    ["draw", "Add point", "edit"],
+                    ["splitSelected", "Split road at selected point", "content_cut", "track"],
+                    ["setSelectedFinish", "Set selected point as finish line", "flag", "track"],
                     ["deleteSelected", "Delete selected points", "delete"],
                 ],
             ],
@@ -268,7 +293,7 @@ export class ViewTrack extends HTMLElement {
             const group = document.createElement("div")
             group.setAttribute("role", "buttongroup")
             group.dataset.element = name
-            for (const [action, label, symbol, shortcut, mode] of actions) {
+            for (const [action, label, symbol, mode] of actions) {
                 const button = document.createElement("button")
                 button.type = "button"
                 button.setAttribute("aria-label", label)
@@ -286,7 +311,7 @@ export class ViewTrack extends HTMLElement {
                         const rect = button.getBoundingClientRect()
                         void runtime
                             .call("ui.tooltip.tip", {
-                                content: `${button.getAttribute("aria-label")}${shortcut ? ` (${shortcut})` : ""}`,
+                                content: button.getAttribute("aria-label"),
                                 anchor: { kind: "aabb", x: rect.x, y: rect.y, width: rect.width, height: rect.height },
                             })
                             .then((result) => unwrap(result))
@@ -341,7 +366,7 @@ export class ViewTrack extends HTMLElement {
         return result
     }
 
-    async initializeThemes(source, lineSource, signal) {
+    async initializeThemes(source, lineSource, signal, cpSource) {
         try {
             const themes = loadTrackThemes(this.viewConfig?.config ?? {})
             if (signal.aborted) return
@@ -352,9 +377,10 @@ export class ViewTrack extends HTMLElement {
             this.busy = false
             this.render()
             this.resizeObserver.observe(this.svg)
-            if (source || lineSource) await this.perform(async () => {
+            if (source || lineSource || cpSource) await this.perform(async () => {
                 if (source && source !== this.path) await this.open(source)
                 if (lineSource && !this.lineDocument) await this.openLine(lineSource)
+                if (cpSource && !this.cpDocument) await this.openCheckpoints(cpSource)
             })
         } catch (error) {
             if (signal.aborted) return
@@ -666,19 +692,27 @@ export class ViewTrack extends HTMLElement {
         return this.drag?.kind === "line" ? this.drag.draft : this.lineDocument?.history.model
     }
 
-    selectedBranch(line) {
-        let branch = -1
-        for (const index of this.lineSelection) {
-            const route = trackLineWaypointRoute(line, index)?.route
-            if (!route || (branch !== -1 && branch !== route)) return -1
-            branch = route
-        }
-        return branch
+    get cpDocument() {
+        return this.cpOverlay?.path === this.path ? this.cpOverlay : null
+    }
+
+    get cpDirty() {
+        const doc = this.cpDocument
+        return doc !== null && JSON.stringify(doc.history.model) !== doc.saved
+    }
+
+    get activeCheckpoints() {
+        return (this.drag?.kind === "cp" ? this.drag.draft : this.cpDocument?.history.model)?.checkpoints ?? []
+    }
+
+    get activeTool() {
+        return this.mode === "cp" ? this.cpTool : this.mode === "lines" ? this.lineTool : this.tool
     }
 
     updateControls() {
         const editingLine = this.mode === "lines"
-        const history = editingLine ? this.lineDocument?.history : this.history
+        const editingCP = this.mode === "cp"
+        const history = editingCP ? this.cpDocument?.history : editingLine ? this.lineDocument?.history : this.history
         const line = editingLine ? this.activeGraph : null
         const selected = trackLineWaypointRoute(line, this.linePoint)
         const waypoint = selected?.path.points[selected.index]
@@ -688,19 +722,30 @@ export class ViewTrack extends HTMLElement {
             tab.tabIndex = active ? 0 : -1
             tab.disabled = this.busy
         }
-        this.trackControls.hidden = editingLine
+        this.trackControls.hidden = editingLine || editingCP
         this.lineControls.hidden = !editingLine
+        this.cpControls.hidden = !editingCP
+        const checkpoints = this.activeCheckpoints
+        const cp = editingCP ? checkpoints[this.cpSelected] : null
+        this.cpName.textContent = `${checkpoints.length} checkpoints${cp ? ` · CP ${this.cpSelected + 1}` : ""}${this.cpDirty ? " · Unsaved" : ""}`
+        this.cpPointControls.disabled = this.busy || this.preview || !cp
+        const worldScale = this.history.model.metresPerUnit
+        this.cpRadiusMetres.hidden = !cp || !(worldScale > 0)
+        if (!this.cpRadiusMetres.hidden) this.cpRadiusMetres.textContent = `${(cp.radius * worldScale).toFixed(2)} m in world units`
+        this.cpEarlier.disabled = this.cpSelected <= 0
+        this.cpLater.disabled = this.cpSelected < 0 || this.cpSelected >= checkpoints.length - 1
+        for (const field of this.cpFields)
+            if (field !== document.activeElement) field.value = cp?.[field.dataset.cpField] ?? ""
         const branchCount = line?.branches?.length ?? 0
         this.lineName.textContent = line ? `${line.name} · ${line.points.length} points${branchCount ? ` · ${branchCount} ${branchCount === 1 ? "branch" : "branches"}` : ""}${this.lineDirty ? " · Unsaved" : ""}` : ""
         this.createBranchButton.disabled = this.busy || this.preview || !line?.closed || branchCount >= 16 ||
             this.lineSelection.size !== 2 || [...this.lineSelection].some(i => i >= line.points.length)
-        this.removeBranchButton.disabled = this.busy || this.preview || this.selectedBranch(line) < 1
         this.linePointControls.disabled = this.busy || this.preview || !waypoint
         for (const field of this.lineFields)
             if (field !== document.activeElement) field.value = waypoint?.[field.dataset.lineField] ?? ""
         this.insertLinePointButton.disabled = !selected || selected.path.points.length >= (selected.route ? 256 : 10000) ||
             (!selected.route && !line.closed && selected.index === line.points.length - 1)
-        const canDeleteLinePoints = canDeleteTrackLineWaypoints(line, this.lineSelection)
+        const canDeleteLinePoints = deleteTrackGraphWaypoints(line, this.lineSelection) !== line
         const model = this.drag && this.drag.kind === "handle" ? this.drag.draft : this.history.model
         this.themePicker.value = resolveTrackTheme(this.themes, model.themeId)
         this.themePicker.disabled = this.busy
@@ -725,19 +770,23 @@ export class ViewTrack extends HTMLElement {
                 button.disabled =
                     this.busy || hidden ||
                     (action === "openLine" && this.lineDirty) ||
-                    (editingLine && ["save", "saveAs", "select"].includes(action) && !history) ||
+                    (action === "openCheckpoints" && this.cpDirty) ||
+                    (editingCP && ["save", "saveAs"].includes(action) && !history) ||
+                    (editingLine && ["save", "saveAs", "select", "draw"].includes(action) && !history) ||
                     (this.preview &&
                         ["draw", "select", "splitSelected", "setSelectedFinish", "deleteSelected"].includes(action)) ||
                     (["splitSelected", "setSelectedFinish"].includes(action) && this.selected.size !== 1) ||
-                    (action === "deleteSelected" && (editingLine ? !canDeleteLinePoints : this.selected.size === 0)) ||
+                    (action === "deleteSelected" && (editingCP ? !cp : editingLine ? !canDeleteLinePoints : this.selected.size === 0)) ||
                     (action === "undo" && !history?.past.length) ||
                     (action === "redo" && !history?.future.length)
-                if (action === "save") button.setAttribute("aria-label", editingLine ? "Save line" : "Save")
-                if (action === "saveAs") button.setAttribute("aria-label", editingLine ? "Save line as" : "Save as")
-                if (action === "deleteSelected") button.setAttribute("aria-label", editingLine ? "Delete selected waypoints" : "Delete selected points")
-                if (action === "select") button.setAttribute("aria-label", editingLine ? "Select waypoints" : "Select points or segments")
+                const noun = editingCP ? "checkpoints" : editingLine ? "line" : ""
+                if (action === "save" || action === "saveAs") button.setAttribute("aria-label",
+                    `Save${noun ? ` ${noun}` : ""}${action === "saveAs" ? " as" : ""}`)
+                if (action === "deleteSelected") button.setAttribute("aria-label", editingCP ? "Delete checkpoint" : editingLine ? "Delete selected waypoints" : "Delete selected points")
+                if (action === "select") button.setAttribute("aria-label", editingCP ? "Select checkpoint" : editingLine ? "Select waypoints" : "Select points or segments")
+                if (action === "draw") button.setAttribute("aria-label", editingCP ? "Add checkpoint" : editingLine ? "Add waypoint" : "Add point")
                 if (["draw", "select"].includes(action)) {
-                    const active = action === (editingLine ? "select" : this.tool)
+                    const active = action === this.activeTool
                     button.setAttribute("aria-pressed", String(active))
                     button.classList.toggle("accent", active)
                 }
@@ -759,9 +808,9 @@ export class ViewTrack extends HTMLElement {
                 ? "grabbing"
                 : this.spacePressed
                   ? "grab"
-                  : this.mode === "lines" || this.tool === "select"
-                    ? "default"
-                    : "crosshair",
+                  : this.activeTool === "draw"
+                    ? "crosshair"
+                    : "default",
         )
         const scale = this.screenScale()
         // Only generated, validated values enter this markup; imported SVG never does.
@@ -793,7 +842,7 @@ ${
 <text x="10" y="-8" font-size="11" fill="#c5d5e5" stroke="#121c28" stroke-width="2" paint-order="stroke">(0, 0)</text>
 </g>`
 }
-<g data-element="points"></g>`
+<g data-element="points"></g><g data-element="checkpoints"></g>`
         if (line) {
             const layer = this.svg.querySelector('[data-element="points"]')
             const anchors = new Set(branches.flatMap(branch => [branch.fork, branch.merge]))
@@ -805,6 +854,16 @@ ${
                 const label = routeIndex ? `Branch ${routeIndex}` : "Main line"
                 return `<circle cx="${x}" cy="${y}" r="${5 / scale}" fill="${color}" stroke="${stroke}" stroke-width="${2 / scale}" data-line-point="${index++}" aria-label="${label} waypoint ${i + 1}"/>`
             }).join("")).join("")
+        }
+        if (!this.preview && this.mode === "cp") {
+            const checkpoints = this.activeCheckpoints
+            const layer = this.svg.querySelector('[data-element="checkpoints"]')
+            layer.innerHTML = checkpoints.map(({ x, y, radius }, i) => {
+                const color = i === this.cpSelected ? "#ffffff" : "#aee88f"
+                return `<circle cx="${x}" cy="${y}" r="${radius}" fill="${color}" fill-opacity=".16" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke" pointer-events="stroke" data-cp="${i}"/>`
+            }).join("") + checkpoints.map(({ x, y }, i) =>
+                `<g transform="translate(${x} ${y})"><g data-element="cp-handle" transform="scale(${1 / scale})"><circle r="10" fill="#121c28" data-cp="${i}"/><text fill="#ffffff" font-size="11" text-anchor="middle" y="4" pointer-events="none">${i + 1}</text></g></g>`,
+            ).join("")
         }
         if (!this.preview && this.mode === "track") {
             this.renderSegmentOverlay(model, scale)
@@ -940,9 +999,17 @@ ${
         const dirty = JSON.stringify(this.history.model) !== this.saved
         const road = this.activeRoad(model)
         this.status.className = ""
+        if (this.mode === "cp") {
+            const after = this.activeCheckpoints[this.cpSelected] ? `after CP ${this.cpSelected + 1}` : "at the end"
+            this.status.textContent = this.preview ? "Preview" : this.drag?.kind === "cp" && this.drag.resize
+                ? "Drag to set the checkpoint’s radius."
+                : this.cpTool === "draw" ? `Add a checkpoint ${after}. Drag to set its radius.`
+                : "Select a checkpoint to move or edit it, or to insert after it."
+            return
+        }
         if (this.mode === "lines") {
             this.status.textContent = this.lineDocument
-                ? `${this.lineDirty ? "Unsaved · " : ""}${this.lineDocument.file}${this.lineSelection.size ? ` · ${this.lineSelection.size} selected` : ""}`
+                ? `${this.lineDirty ? "Unsaved · " : ""}${this.lineDocument.file}${this.lineSelection.size ? ` · ${this.lineSelection.size} selected` : ""}${this.lineTool === "draw" && !this.preview ? " · Click a line to add a waypoint" : ""}`
                 : "Import a track line to edit its waypoints."
             return
         }
@@ -972,9 +1039,19 @@ ${
     setTool(tool) {
         if (!["draw", "select"].includes(tool)) throw new Error(`Unknown track tool: ${tool}`)
         if (this.busy || this.preview) return false
-        if (this.mode === "lines") {
-            if (tool !== "select" || !this.lineDocument) return false
+        if (this.mode === "cp") {
+            this.cancelDrag()
+            this.cpTool = tool
             this.svg.focus()
+            this.render()
+            return true
+        }
+        if (this.mode === "lines") {
+            if (!this.lineDocument) return false
+            this.cancelDrag()
+            this.lineTool = tool
+            this.svg.focus()
+            this.render()
             return true
         }
         this.cancelDrag()
@@ -1054,8 +1131,20 @@ ${
                 scale: this.screenScale(),
                 temporary: this.spacePressed,
             }
+        } else if (this.mode === "cp") {
+            if (!this.startCheckpointDrag(event, position)) return
         } else if (this.mode === "lines") {
             if (!this.lineDocument) return
+            if (this.lineTool === "draw") {
+                const history = this.lineDocument.history
+                const result = insertTrackGraphWaypoint(history.model, position, 8 / this.screenScale())
+                if (result) {
+                    history.commit(result.graph)
+                    this.lineSelection = new Set([result.selected])
+                    this.render()
+                }
+                return
+            }
             const beforeSelection = new Set(this.lineSelection)
             const hit = event.target.getAttribute("data-line-point")
             if (hit === null) {
@@ -1191,6 +1280,14 @@ ${
                 x: drag.camera.x - (event.clientX - drag.clientX) / drag.scale,
                 y: drag.camera.y - (event.clientY - drag.clientY) / drag.scale,
             }
+        } else if (drag.kind === "cp") {
+            const position = this.canvasPoint(event)
+            const dx = position.x - drag.start.x, dy = position.y - drag.start.y
+            const cp = drag.origin
+            const limit = TRACK_COORDINATE_LIMIT
+            drag.draft.checkpoints[this.cpSelected] = drag.resize ? {
+                ...cp, radius: Math.hypot(dx, dy) * this.screenScale() < 3 ? cp.radius : Math.min(limit, Math.hypot(dx, dy)),
+            } : { ...cp, x: Math.max(-limit, Math.min(limit, cp.x + dx)), y: Math.max(-limit, Math.min(limit, cp.y + dy)) }
         } else if (drag.kind === "line" || drag.kind === "line-box") {
             const position = this.canvasPoint(event)
             const line = this.lineDocument.history.model
@@ -1250,6 +1347,7 @@ ${
             this.selected = new Set([drag.mergeTarget])
         } else if (["move", "handle"].includes(drag.kind)) this.history.commit(drag.draft)
         else if (drag.kind === "line") this.lineDocument.history.commit(drag.draft)
+        else if (drag.kind === "cp") this.cpDocument.history.commit(drag.draft)
         this.render()
     }
 
@@ -1265,6 +1363,7 @@ ${
         if (!drag) return
         if (drag.kind === "pan") this.camera = drag.camera
         else if (drag.kind === "line" || drag.kind === "line-box") this.lineSelection = drag.beforeSelection
+        else if (drag.kind === "cp") this.cpSelected = drag.beforeSelection
         else {
             this.selected = drag.beforeSelection
             this.selectedSegment = drag.beforeSegment
@@ -1293,12 +1392,7 @@ ${
             event.preventDefault()
             this.spacePressed = true
             this.render()
-        } else if (mod && ["z", "y", "s"].includes(key)) {
-            event.preventDefault()
-            void this.perform(() =>
-                key === "s" ? this.save() : key === "y" || event.shiftKey ? this.redo() : this.undo(),
-            )
-        } else if (mod && key === "a" && !this.preview) {
+        } else if (mod && key === "a" && !this.preview && this.mode !== "cp") {
             event.preventDefault()
             this.cancelDrag()
             if (this.mode === "lines") {
@@ -1309,15 +1403,10 @@ ${
                 this.selected = new Set(this.history.model.points.map((point) => point.id))
             }
             this.render()
-        } else if (!mod && !event.altKey && ["d", "v"].includes(key)) {
-            event.preventDefault()
-            this.setTool({ d: "draw", v: "select" }[key])
-        } else if (!this.preview && ["Delete", "Backspace"].includes(event.key)) {
-            event.preventDefault()
-            this.deleteSelected()
         } else if (event.key === "Escape") {
             if (this.drag) this.cancelDrag()
             else if (this.mode === "lines") this.lineSelection.clear()
+            else if (this.mode === "cp") this.cpSelected = -1
             else {
                 this.selected.clear()
                 this.selectedSegment = null
@@ -1329,6 +1418,11 @@ ${
 
     clearSelection() {
         this.cancelDrag()
+        if (this.mode === "cp") {
+            this.cpSelected = -1
+            this.render()
+            return
+        }
         if (this.mode === "lines") {
             this.lineSelection.clear()
             this.render()
@@ -1341,12 +1435,18 @@ ${
     deleteSelected() {
         if (this.preview) return
         this.cancelDrag()
+        if (this.mode === "cp") {
+            if (this.cpSelected < 0 || !this.cpDocument) return
+            this.commitCheckpoints(this.activeCheckpoints.filter((_, i) => i !== this.cpSelected))
+            this.cpSelected = -1
+            this.render()
+            return
+        }
         if (this.mode === "lines") {
             const line = this.activeGraph
-            if (!canDeleteTrackLineWaypoints(line, this.lineSelection)) return
-            this.lineDocument.history.commit(mapTrackLineRoutes(line, (route, start) => ({
-                ...route, points: route.points.filter((_, i) => !this.lineSelection.has(start + i)),
-            })))
+            const next = deleteTrackGraphWaypoints(line, this.lineSelection)
+            if (next === line) return
+            this.lineDocument.history.commit(next)
             this.lineSelection.clear()
             this.render()
             return
@@ -1387,6 +1487,12 @@ ${
     }
     undo() {
         this.cancelDrag()
+        if (this.mode === "cp") {
+            this.cpDocument?.history.undo()
+            this.cpSelected = -1
+            this.render()
+            return
+        }
         if (this.mode === "lines") {
             this.lineDocument?.history.undo()
             this.lineSelection.clear()
@@ -1400,6 +1506,12 @@ ${
     }
     redo() {
         this.cancelDrag()
+        if (this.mode === "cp") {
+            this.cpDocument?.history.redo()
+            this.cpSelected = -1
+            this.render()
+            return
+        }
         if (this.mode === "lines") {
             this.lineDocument?.history.redo()
             this.lineSelection.clear()
@@ -1419,14 +1531,6 @@ ${
         const line = createPassingBranch(history.model, fork, merge)
         history.commit(line)
         this.lineSelection = new Set(line.branches.at(-1).points.map((_, i) => start + i))
-        this.render()
-    }
-
-    removeBranch() {
-        const history = this.lineDocument.history
-        const index = this.selectedBranch(history.model) - 1
-        history.commit({ ...history.model, branches: history.model.branches.filter((_, i) => i !== index) })
-        this.lineSelection.clear()
         this.render()
     }
 
@@ -1454,6 +1558,73 @@ ${
         this.render()
     }
 
+    startCheckpointDrag(event, position) {
+        const beforeSelection = this.cpSelected
+        const resize = this.cpTool === "draw"
+        const checkpoints = this.activeCheckpoints.slice()
+        const hit = event.target.getAttribute("data-cp")
+        if (resize) {
+            if (checkpoints.length >= 64 || !isTrackPositionInBounds(position.x, position.y)) return false
+            if (!this.cpDocument) this.setCheckpointDocument({ format: "gams.track-checkpoints", version: 1, checkpoints: [] }, "")
+            this.cpSelected = checkpoints[beforeSelection] ? beforeSelection + 1 : checkpoints.length
+            checkpoints.splice(this.cpSelected, 0, { x: position.x, y: position.y,
+                radius: this.history.model.rendering.roadWidth / 2,
+                heightM: checkpoints[this.cpSelected - 1]?.heightM ?? 0 })
+        } else {
+            this.cpSelected = hit === null ? -1 : Number(hit)
+            if (this.cpSelected < 0) {
+                this.render()
+                return false
+            }
+        }
+        this.drag = { kind: "cp", pointerId: event.pointerId, start: position, resize, beforeSelection,
+            origin: checkpoints[this.cpSelected], draft: { ...this.cpDocument.history.model, checkpoints } }
+        return true
+    }
+
+    commitCheckpoints(checkpoints) {
+        const history = this.cpDocument.history
+        history.commit({ ...history.model, checkpoints })
+    }
+
+    changeCheckpoint(field) {
+        const key = field.dataset.cpField
+        field.setCustomValidity(key === "radius" && field.valueAsNumber <= 0 ? "Radius must be positive" : "")
+        const valid = field.reportValidity()
+        field.setCustomValidity("")
+        if (!valid) return
+        this.commitCheckpoints(this.activeCheckpoints.map((cp, i) => i === this.cpSelected
+            ? { ...cp, [key]: field.valueAsNumber } : cp))
+        this.render()
+    }
+
+    reorderCheckpoint(direction) {
+        const checkpoints = this.activeCheckpoints.slice()
+        const from = this.cpSelected, to = from + direction
+        if (from < 0 || to < 0 || to >= checkpoints.length) return
+        const [checkpoint] = checkpoints.splice(from, 1)
+        checkpoints.splice(to, 0, checkpoint)
+        this.commitCheckpoints(checkpoints)
+        this.cpSelected = to
+        this.render()
+    }
+
+    setCheckpointDocument(value, file) {
+        this.cpOverlay = { path: this.path, file, history: new TrackHistory(value, null, validateTrackCheckpoints),
+            saved: JSON.stringify(value) }
+        this.cpSelected = -1
+    }
+
+    async openCheckpoints(sourcePath) {
+        if (this.cpDirty) throw new Error("Save or undo checkpoint edits before opening another file")
+        const file = sourcePath ?? await this.choose("chooser", "*.track-cp.json")
+        if (!file) return false
+        const source = unwrap(await runtime.invoke("fs/fs::read-text", file))
+        if (source.length > 65536) throw new Error("Checkpoint file exceeds 64 KiB")
+        this.setCheckpointDocument(JSON.parse(source), file)
+        return true
+    }
+
     async openLine(sourcePath) {
         if (this.lineDirty) throw new Error("Save or undo line edits before importing another line")
         const file = sourcePath ?? await this.choose("chooser", "*.track-line.json")
@@ -1466,12 +1637,12 @@ ${
         return true
     }
 
-    async saveLine(saveAs = false) {
-        const doc = this.lineDocument
+    async saveSidecar(doc, filter, saveAs = false) {
         if (!doc) return false
-        let file = saveAs ? await this.choose("saver", "*.track-line.json") : doc.file
+        let file = saveAs || !doc.file ? await this.choose("saver", filter) : doc.file
         if (!file) return false
-        if (!file.endsWith(".track-line.json")) file += ".track-line.json"
+        const suffix = filter.slice(1)
+        if (!file.endsWith(suffix)) file += suffix
         const line = doc.history.model
         unwrap(await runtime.invoke("fs/fs::write-text", file, `${JSON.stringify(line, null, 2)}\n`))
         doc.file = file
@@ -1480,12 +1651,14 @@ ${
     }
 
     async choose(mode, filter = "*.svg") {
-        const line = filter !== "*.svg"
+        const line = filter === "*.track-line.json"
+        const cp = filter === "*.track-cp.json"
+        const kind = cp ? "checkpoints" : line ? "track line" : "track SVG"
         const name = line ? this.lineDocument?.history.model.name ?? "driving-line" : this.history.model.name
         const defaultName = `${name.replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 80) || "track"}${filter.slice(1)}`
         const result = unwrap(
             await runtime.call("ui.popup.open", {
-                title: mode === "chooser" ? (line ? "Import track line" : "Open track SVG") : (line ? "Save track line" : "Save track SVG"),
+                title: `${mode === "chooser" ? (line ? "Import" : "Open") : "Save"} ${kind}`,
                 size: "medium",
                 tag: "view-files",
                 props: {
@@ -1507,7 +1680,7 @@ ${
     }
 
     async open(input) {
-        if (this.lineDirty) throw new Error("Save or undo line edits before opening another blueprint")
+        if (this.lineDirty || this.cpDirty) throw new Error("Save or undo line and checkpoint edits before opening another blueprint")
         const path =
             typeof input === "string"
                 ? input
@@ -1528,11 +1701,13 @@ ${
     }
 
     async save() {
-        if (this.mode === "lines") return this.saveLine()
+        if (this.mode === "cp") return this.saveSidecar(this.cpDocument, "*.track-cp.json")
+        if (this.mode === "lines") return this.saveSidecar(this.lineDocument, "*.track-line.json")
         return this.path ? this.write(this.path) : this.saveAs()
     }
     async saveAs() {
-        if (this.mode === "lines") return this.saveLine(true)
+        if (this.mode === "cp") return this.saveSidecar(this.cpDocument, "*.track-cp.json", true)
+        if (this.mode === "lines") return this.saveSidecar(this.lineDocument, "*.track-line.json", true)
         const path = await this.choose("saver")
         if (!path) return false
         return this.write(path.endsWith(".svg") ? path : `${path}.svg`)
@@ -1541,6 +1716,7 @@ ${
         const model = this.history.model
         unwrap(await runtime.invoke("fs/fs::write-text", path, this.exportTrack()))
         if (this.lineDocument) this.lineDocument.path = path
+        if (this.cpDocument) this.cpDocument.path = path
         this.path = path
         this.setAttribute("data-source", path)
         this.saved = JSON.stringify(model)

@@ -104,16 +104,18 @@ export function mapTrackLineRoutes(line, map) {
     return next
 }
 
-export function canDeleteTrackLineWaypoints(line, indices) {
-    if (!line || !indices.size) return false
-    const anchors = new Set((line.branches ?? []).flatMap(branch => [branch.fork, branch.merge]))
-    if (line.points.some((point, index) => anchors.has(point.id) && indices.has(index))) return false
-    let start = 0
-    return [line, ...(line.branches ?? [])].every((route, index) => {
-        const remaining = route.points.filter((_, i) => !indices.has(start + i)).length
-        start += route.points.length
-        return remaining >= (index ? 1 : line.closed ? 3 : 2)
-    })
+export function deleteTrackGraphWaypoints(line, indices) {
+    if (!line || !indices.size) return line
+    const next = mapTrackLineRoutes(line, (route, start) => ({
+        ...route, points: route.points.filter((_, index) => !indices.has(start + index)),
+    }))
+    if (next.points.length < (next.closed ? 3 : 2)) return line
+    if (next.branches) {
+        next.branches = next.branches.filter(branch => branch.points.length > 0)
+        const remainingIds = new Set(next.points.map(point => point.id))
+        if (next.branches.some(branch => !remainingIds.has(branch.fork) || !remainingIds.has(branch.merge))) return line
+    }
+    return next
 }
 
 function interpolateLinePoint(a, b, t) {
@@ -135,6 +137,38 @@ export function insertTrackLinePoint(line, index, endpoint = null) {
     return { ...line, points: [...line.points.slice(0, index + 1), point, ...line.points.slice(index + 1)] }
 }
 
+export function insertTrackGraphWaypoint(line, position, tolerance) {
+    const branches = line.branches ?? []
+    const paths = [line, ...branches.map(branch => passingBranchView(line, branch))]
+    let hit = null
+    let best = tolerance * tolerance
+    for (const [route, path] of paths.entries()) {
+        if (route ? branches[route - 1].points.length >= 256 : line.points.length >= 10000) continue
+        const count = path.points.length
+        for (let i = 0; i < (path.closed ? count : count - 1); i++) {
+            const a = path.points[i], b = path.points[(i + 1) % count]
+            const dx = b.x - a.x, dy = b.y - a.y
+            const t = ((position.x - a.x) * dx + (position.y - a.y) * dy) / (dx * dx + dy * dy)
+            if (!(t > 0 && t < 1)) continue
+            const point = interpolateLinePoint(a, b, t)
+            const distance = (position.x - point.x) ** 2 + (position.y - point.y) ** 2
+            if (distance > best) continue
+            best = distance
+            // The visual branch starts at its fork; the owned waypoint list does not.
+            hit = { route, index: route ? i : i + 1, point }
+        }
+    }
+    if (!hit) return null
+    const target = hit.route ? branches[hit.route - 1] : line
+    let selected
+    const graph = mapTrackLineRoutes(line, (route, start) => {
+        if (route !== target) return route
+        selected = start + hit.index
+        return { ...route, points: [...route.points.slice(0, hit.index), hit.point, ...route.points.slice(hit.index)] }
+    })
+    return { graph, selected }
+}
+
 export function renderTrackLine(line, color = "#ffcf66") {
     const path = line.points.map(({ x, y }) => `${x} ${y}`).join(" L ")
     const { x, y } = line.points[0]
@@ -143,6 +177,18 @@ export function renderTrackLine(line, color = "#ffcf66") {
 <path d="M ${path}${line.closed ? " Z" : ""}" fill="none" stroke="${color}" stroke-width="3" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
 <path d="M ${x} ${y} h 0" stroke="${color}" stroke-width="9" vector-effect="non-scaling-stroke" stroke-linecap="round"/>
 </g>`
+}
+
+export function validateTrackCheckpoints(value) {
+    if (value?.format !== "gams.track-checkpoints" || value.version !== 1 ||
+        !Array.isArray(value.checkpoints) || value.checkpoints.length > 64)
+        throw new Error("Expected a version 1 gams.track-checkpoints file with up to 64 checkpoints")
+    value.checkpoints.forEach((cp, index) => {
+        if (!cp || !isTrackPositionInBounds(cp.x, cp.y) || !Number.isFinite(cp.heightM) ||
+            Math.abs(cp.heightM) > 10000 || !Number.isFinite(cp.radius) || cp.radius <= 0 || cp.radius > 100000)
+            throw new Error(`Invalid checkpoint ${index + 1}: expected x, y, heightM and positive radius`)
+    })
+    return value
 }
 
 export const SVG_NS = "http://www.w3.org/2000/svg"
@@ -287,7 +333,7 @@ export function updateTrackViewport(svg, camera) {
         background.setAttribute(name, value)
     const origin = svg.querySelector('[data-element="origin-marker"]')
     if (origin) origin.setAttribute("transform", `scale(${1 / scale})`)
-    for (const label of svg.querySelectorAll('[data-element="point-elevation"]'))
+    for (const label of svg.querySelectorAll('[data-element="point-elevation"], [data-element="cp-handle"]'))
         label.setAttribute("transform", `scale(${1 / scale})`)
     for (const point of svg.querySelectorAll('[data-element="points"] circle:not([data-element="merge-target"])')) {
         point.setAttribute("r", 9 / scale)

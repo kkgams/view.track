@@ -8,7 +8,19 @@
     }
   ],
   "ui": {
-    "keys": [],
+    "keys": [
+      { "key": "mod+s", "call": ["activeView.save"], "allowInput": true },
+      { "key": "1", "call": ["activeView.tool_1"] },
+      { "key": "2", "call": ["activeView.tool_2"] },
+      { "key": "3", "call": ["activeView.tool_3"] },
+      { "key": "4", "call": ["activeView.tool_4"] },
+      { "key": "5", "call": ["activeView.tool_5"] },
+      { "key": "6", "call": ["activeView.tool_6"] },
+      { "key": "backspace", "call": ["activeView.deleteSelected"] },
+      { "key": "mod+z", "call": ["activeView.undo"] },
+      { "key": "mod+shift+z", "call": ["activeView.redo"] },
+      { "key": "mod+y", "call": ["activeView.redo"] }
+    ],
     "theme": {
       "url": {
         "$file": {

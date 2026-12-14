@@ -49,11 +49,11 @@ the Host's `/util/view-plugin.js`. Use `data-source` for the initial road SVG an
             data-line-source="tracks/loop/rival.track-line.json" />
 ```
 
-Both paths are relative to the GAMS project. Open the **Driving lines** tab to
-edit the loaded file without importing it manually.
+Paths are relative to the GAMS project. Open the **Lines** tab to edit the
+loaded line. Use `data-cp-source` to preload a checkpoint file for the **CP** tab.
 Host-dispatched open, save, saveAs, undo, redo, deleteSelected, clearSelection,
 zoomIn, zoomOut and zoomFit actions share the toolbar's operation guard. The
-standard tool_1 and tool_2 actions select Add point and Select.
+standard tool_1 and tool_2 actions activate Select and Add/Edit, respectively.
 
 ## Sketch a circuit
 
@@ -134,9 +134,11 @@ an open endpoint. Esc cancels a drag without joining. Splitting, click-connectin
 and drag-merging are each one undo step.
 To remove every road, select all and delete.
 
-With the SVG focused, D/V switches tools, Ctrl/Cmd+A selects all points,
-Delete/Backspace deletes the selection, Ctrl/Cmd+Z undoes,
-Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y redoes, and Ctrl/Cmd+S saves. Escape cancels an
+The GAMS project binds **1** to Select, **2** to Add/Edit, **Backspace**
+to delete the active view's selection, Ctrl/Cmd+Z to undo, Ctrl/Cmd+Shift+Z
+or Ctrl/Cmd+Y to redo, and Ctrl/Cmd+S to save. These bindings live in
+`ui.keys`, not the track editor. With the SVG focused, Ctrl/Cmd+A selects
+all points and Escape cancels an
 active drag or clears the selection. Settings and the track name are undoable.
 Opening another document is also undoable and restores the corresponding save
 destination when undone.
@@ -293,16 +295,18 @@ not establish over/under ordering at crossings.
 
 ## Edit driving lines
 
-Switch between the **Track** and **Driving lines** tabs at the top of the
-sidebar. The header switches with the active tab. In Driving lines, the
+Switch between the **Track**, **Lines**, and **CP** tabs at the top of the
+sidebar. The header switches with the active tab. In Lines, the
 blueprint is a read-only reference. Use **Import line…** in the header to open
 a `*.track-line.json` file from any producer.
 
 Click one waypoint to inspect its coordinates, height and speed. Drag a box
 from empty space or Shift-click to select multiple waypoints, then drag any
 selected point to move the group. **Insert after** bisects the next segment
-when one waypoint is selected. Use the header's **Delete selected waypoints**
-button or press Delete to remove the selection. A closed line must keep at
+when one waypoint is selected. Or choose **Add waypoint** in the header (**2**)
+and click any segment on the main line or a branch. Switch back to **Select**
+(**1**) to drag points. Use the header's **Delete selected waypoints**
+button or press **Backspace** to remove the selection. A closed line must keep at
 least three waypoints and an open line at least two. Undo and redo affect only
 the line in this mode. Use the toolbar **Save line** to update the
 file or **Save line as** to keep the input untouched. Lines are not written to
@@ -336,9 +340,9 @@ The three starting waypoints are selected so you can drag them together. Repeat
 with another pair, or reuse the same fork and merge for a parallel option.
 Main-line and branch waypoints are editable together: click, Shift-click, or
 box-select across routes and drag the selection. A junction is a shared
-waypoint; moving it updates every connected branch. To remove a route, select
-its interior waypoints and choose **Remove selected branch**. Remove every
-branch attached to a junction before deleting that junction.
+waypoint; moving it updates every connected branch. To remove a branch, select
+all its interior waypoints and press **Backspace** or use **Delete selected waypoints**
+in the header. A junction can be deleted only if no attached branch remains.
 
 The v1 JSON can include a `branches` array with up to 16 entries, for example:
 `[{"kind":"pass","fork":"waypoint-a","merge":"waypoint-b","points":[{"x":170,"y":50}]}]`.
@@ -346,6 +350,32 @@ Fork and merge reference unique `id` strings on main waypoints in travel
 order. Each branch lists only its interior points. Earlier files with a
 single `branch` object are promoted to the array on import. The editor saves
 drafts without game-specific checks; the consuming game validates them.
+
+## Place checkpoints
+
+Open **CP**. Choose **Add checkpoint** (**2**), then drag from the center to
+set the radius. A click places a circle with a radius of half the blueprint's
+default road width. New checkpoints go after the current selection, or at the
+end if nothing is selected. To insert after CP 3, switch to **Select** (**1**),
+click CP 3, then switch to **Add checkpoint** (**2**) and place the new circle.
+In Select, you can also drag a circle's center. Use the sidebar to edit the radius and center height or to move the
+selected checkpoint earlier or later in the numbered order. **Backspace**
+deletes the selection. Save and undo are separate from Track and Lines.
+
+Checkpoints save as a separate `*.track-cp.json` file:
+
+```json
+{
+  "format": "gams.track-checkpoints",
+  "version": 1,
+  "checkpoints": [{ "x": 40, "y": -35, "heightM": 0.4, "radius": 36 }]
+}
+```
+
+The order in the array is the driving order. The center's `x` and `y` and
+the `radius` use the blueprint's coordinates. The `heightM` is the sphere
+center's vertical position in world metres. The file is not part of the SVG
+artwork.
 
 ## Editable SVG format
 
